@@ -502,7 +502,7 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
     area(
         &ctx,
         "cas-sections",
-        pos2(canvas.right() - 214. * scale, canvas.top() + 12.),
+        pos2(canvas.right() - 266. * scale, canvas.top() + 12.),
         canvas,
         |ui| {
             skin(ui);
@@ -512,6 +512,7 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
                     (Tab::Sims, Mark::Person, "Native households"),
                     (Tab::Poses, Mark::Play, "Poses and animation"),
                     (Tab::Project, Mark::Folder, "Project and recovery"),
+                    (Tab::Creator, Mark::Play, "Creator Studio: capture and share"),
                 ] {
                     if round_button(ui, mark, studio.tab == tab, true, 40. * scale, label).clicked()
                     {
@@ -551,6 +552,12 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
                         Tab::Sims => studio.sims_panel(ui),
                         Tab::Poses => studio.poses_panel(ui),
                         Tab::Project => studio.project_panel(ui),
+                        Tab::Creator => {
+                            ui.heading("Creator Studio");
+                            ui.label("Capture every stored outfit and alternate form, add music, review and share.");
+                            if ui.button("Open Creator Studio").clicked() { studio.creator.open = true; }
+                            ui.label("Keyboard: Ctrl + Shift + C");
+                        },
                     }
                 });
         },

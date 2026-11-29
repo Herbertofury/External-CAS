@@ -35,6 +35,20 @@ original authors is implied.
 - The pinned `tempfile` 3.27.0 dependency (MIT OR Apache-2.0) is used
   in the viewport capture writer for same-directory, no-replace output.
 
+- Creator Studio media uses image-rs `png` 0.18.1 and `gif` 0.14.2
+  (MIT OR Apache-2.0), `imagequant` 4.4.1 (GPL-3.0-or-later),
+  OxideAV `oxideav-core` 0.1.43 / `oxideav-h264` 0.1.12 /
+  `oxideav-aac` 0.1.7 (MIT), and `mp4` 0.14.0 (MIT).
+  The application implements its own bounded adapter for published encoder
+  macroblock display cropping, integer MP4 timing, AAC presentation edits and
+  explicit color metadata. Exact crate checksums are in Cargo.lock.
+- Creator Studio local music uses Symphonia 0.6.1 (MPL-2.0), Rubato 5.1.0
+  and audioadapter-buffers 5.1.0 (MIT), and Hound 3.5.1 (Apache-2.0).
+  No music or game/creator content is bundled. The independent FFmpeg test
+  oracle is not a product runtime dependency or redistributed encoder.
+- Creator console cancellation uses `ctrlc` 3.5.3 (MIT OR Apache-2.0).
+  The headless renderer uses `pollster` 0.4.0 (MIT) for initialization.
+
 Game and creator resources, private Sims, extracted fonts/atlases, textures,
 meshes, portraits and reference frames are not included or sublicensed. The
 application reads authorized installed content locally and retains exact source

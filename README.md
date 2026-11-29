@@ -149,9 +149,23 @@ upstream provenance remain applicable. See [LICENSE](LICENSE) and
 [native notices](native/THIRD_PARTY_NOTICES.md). Do not publish private captures,
 catalogs, extracted resources or source packages in issues or pull requests.
 
-## Planned Creator Studio
+## Creator Studio
 
-Owner-requested automatic per-outfit and occult-form premium stills, standing and 360-degree GIFs/videos, cinematic outfit cuts, music/beat editing, review and platform-ready share packs. See the [Creator Studio requirements, Rust technology shortlist, and acceptance backlog](docs/CREATOR_STUDIO.md). A read-only Tray capture planner is the first source checkpoint; media rendering, encoding, native review and publishing are not yet implemented or accepted.
+Native Rust services now cover every stored outfit/form inventory, windowless
+viewport capture, lossless PNG stills/frame masters, standing and 360° GIF/MP4,
+cinematic outfit cuts and a combined Sim film. Local music editing supplies
+exact-duration AAC soundtracks and float WAVE masters. Capture runs support
+cancel/resume, byte-verified review, selective regeneration with history, and
+approved-media share packs for Tumblr, X, CurseForge, LoversLab and Mod The Sims.
+
+The native Creator Studio screen and `external-cas-cli.exe` use the same service.
+See [commands and output behavior](native/creator/README.md),
+[current Rust technology decisions](docs/CREATOR_STUDIO_RESEARCH.md),
+[music/sharing boundaries](docs/CREATOR_STUDIO_SHARING.md) and
+[the full goal/acceptance backlog](docs/CREATOR_STUDIO.md).
+This remains a development source checkpoint: the existing complete native
+appearance gates are still open, preview capture is explicit, and a prepared
+share pack is not an authenticated remote post or a qualified release.
 
 ## Planned photo-to-Sim creation
 

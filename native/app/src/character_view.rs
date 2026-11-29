@@ -218,6 +218,35 @@ impl Drop for CharacterState {
     }
 }
 
+/// Synchronous counterpart of `CharacterState` for one-shot CLI/worker jobs.
+/// It shares the same resource assembly and validation code as the editor and
+/// retains only the installed-source index between looks. Call on a worker,
+/// never from an egui paint callback.
+#[derive(Default)]
+pub struct CharacterPreparer {
+    cache: Option<Arc<Sources>>,
+}
+impl CharacterPreparer {
+    pub fn prepare(
+        &mut self,
+        request: Request,
+        cancel: &AtomicBool,
+        progress: impl FnMut(String),
+    ) -> Result<PreparedCharacter, String> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Creator capture canceled".into());
+        }
+        let cache = self.cache.clone().filter(|old| {
+            old.game_root == request.identity.game_root
+                && old.roots == request.identity.roots
+                && old.diagnostic_packages == request.identity.diagnostic_packages
+        });
+        let prepared = prepare(request, cache, cancel, progress)?;
+        self.cache = Some(prepared.sources.clone());
+        Ok(prepared)
+    }
+}
+
 fn prepare(
     request: Request,
     cache: Option<Arc<Sources>>,

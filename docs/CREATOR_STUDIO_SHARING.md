@@ -1,0 +1,173 @@
+# Creator Studio music and sharing
+
+Source checkpoint, researched 2026-11-28. These services operate on explicitly
+selected local media. They do not connect to a running game, publish a post,
+download a music catalog, or establish full appearance/release acceptance.
+
+## Implemented music preparation
+
+`native/creator/src/audio.rs` is shared Rust code for the CLI and native host.
+`render_edit` reads a local track, validates its optional expected SHA-256,
+decodes the selected interval, and checks the source again before accepting it.
+Symphonia 0.6.1 provides decoding; Rubato 5.1.0 performs FFT resampling with
+anti-alias filtering and explicit startup-delay removal. Every resampling block
+checks cancellation. Both dependencies implement this processing in Rust.
+
+The supported decoder build enables Symphonia's published `all` feature:
+MP1/MP2/MP3, AAC, ADPCM, ALAC, FLAC, PCM and Vorbis in its supported containers.
+This does **not** add an Opus decoder or an AAC encoder. Mono is duplicated to
+stereo; stereo channel order is retained. Multichannel/ambisonic input receives
+an explicit unsupported-mix error rather than having channels discarded.
+Decode errors are reported, not replaced by missing packets or silent output.
+
+An `AudioEdit` records source selection, trim start/end in milliseconds,
+optional looping and loop crossfade, gain, fades, a sample-peak ceiling, output
+rate and exact output frame count. The default rate is 48 kHz. The duration helper
+computes frames from the rational video duration with integer arithmetic; it
+does not sum rounded per-frame sample counts. `RenderedAudio` supplies stereo
+floating-point PCM to the video encoder and `write_wave` can preserve it as a
+32-bit float WAVE master without overwriting an existing file.
+
+Gain protection is a documented whole-track scale to the chosen sample-peak
+ceiling, default -1 dBFS. Its receipt records the pre/post peaks and applied
+scale. It is not a true-peak limiter or a LUFS normalization claim. A shorter
+nonlooping source is padded to the requested film length and the padding count
+is reported. Looping crossfades are explicit settings, not a tempo/pitch change.
+
+Waveform bins cover every output sample. Energy-onset suggestions are labeled
+as suggestions, and the creator can provide exact manual beat markers. They
+are not a claimed musicological beat tracker. Track title, artist, source URL,
+license text and attribution are creator-authored fields, independent of the
+private local path. Metadata or a download URL never decides reuse permission.
+
+The default working-memory policy is 512 MiB, configurable in `AudioEdit`.
+Oversize selected audio, output or resampling buffers produce a clear error
+with a request to trim the interval or raise that budget. No source, output,
+waveform coverage or duration is silently capped. Long source files can use an
+explicit trim end; decoding skips preceding samples and retains only the
+selected interval. Source hashing remains complete.
+
+Fixture checks exercise stereo 44.1→48 kHz resampling, trimming, exact output
+length, final fade-to-silence, sample-peak guarding, loop timing, manual markers,
+WAVE sample readback, changed-source refusal, cancellation and resource-budget
+errors. These generated tones are not music-catalog or audio-device acceptance.
+
+### Music discovery candidates
+
+[Jamendo's tracks API](https://developer.jamendo.com/v3.0/tracks) is a useful
+candidate because it documents search, genre/mood tags, track/artist data,
+license links, and per-track download eligibility. Its `audiodownload_allowed`
+field must be observed; it is separate from permission to synchronize a track
+with video. [Freesound's API](https://freesound.org/docs/api/) is useful for sound
+effects and descriptive metadata. Neither catalog is connected by this change;
+no account credentials or unverified catalog downloads are bundled.
+
+Primary implementation sources:
+
+- [Symphonia 0.6.1 support and feature matrix](https://docs.rs/crate/symphonia/0.6.1)
+- [Symphonia source and examples](https://github.com/pdeljanov/Symphonia)
+- [Rubato 5.1.0 documentation](https://docs.rs/crate/rubato/5.1.0)
+- [Rubato resampling implementation](https://github.com/HEnquist/rubato)
+- [Hound WAVE implementation](https://github.com/ruuda/hound)
+
+## Implemented share packs
+
+`native/creator/src/share.rs` takes an explicit approved selection and produces a
+new platform-specific directory. It creates numbered public filenames, verifies
+each file against its approval checksum while copying, checks its media
+signature, and writes `caption.txt`, an escaped `caption.html`, `SHARE.txt` and a
+machine-readable `share.json`. The JSON records `prepared_not_published`.
+
+Private relative lookup paths, source-package paths, native Sim/project
+receipts, account IDs and credentials are not in the public manifest. Source
+projects, CC packages and other arbitrary files cannot enter a media pack.
+The selected title, caption, tags, credits, look labels and alt text are
+explicitly public fields and remain reviewable by the creator.
+
+Destinations are created exclusively. Failed or canceled operations retain an
+`INCOMPLETE` marker and do not produce a completed receipt. Existing packs are
+never overwritten. File traversal, symlink escapes, unapproved items, duplicate
+selections, stale media and mismatched signatures fail explicitly. Source media
+is preserved at its existing quality; no resize or shortening is hidden in
+sharing. A Sim download/Tray archive is a separate reviewable deliverable; the
+media pack does not silently collect creator or game package files.
+
+| Platform | Current documented capability | Implemented behavior |
+| --- | --- | --- |
+| Tumblr | OAuth-authenticated Neue Post Format content/media creation | Prepared files/caption and photo-compose handoff; no account or post API client |
+| X | Authenticated image/GIF upload, chunked video upload and post creation | Prepared files/caption and compose handoff; no account or post API client |
+| CurseForge | Separate author API for uploading files to an **existing** project | Prepared media and author-portal handoff; no claim of automatic project/gallery creation |
+| LoversLab | Supported public upload API not established in this research | Prepared files/caption and site file-submission handoff |
+| Mod The Sims | Creator-guideline and upload-wizard workflow; public upload API not established | Prepared files/caption and wizard handoff, with unsupported media types called out |
+
+Platform/account limits are checked in the actual upload workflow; masters are
+retained. Opening a URL or making a pack is never reported as uploading or
+publishing. The creator chooses the account/project, attaches files, reviews
+the post, and uses the site's publish action. Production API clients require
+separate authentication, selected-account preview, idempotency and remote
+receipt/readback acceptance.
+
+The CurseForge author upload API is specifically **not** the public discovery
+API. Its official documentation describes multipart `metadata` and `file`
+fields, an existing project ID, token authentication and a returned file ID.
+That evidence does not establish a media-gallery or new-project creation API.
+
+The Mod The Sims upload-format guidance does not list MP4, WebM, WebP or WAVE
+among its supported image/archive inputs. A selected unsupported media item is
+preserved in the local pack with a notice, so the creator can choose a supported
+image or a separately hosted video link. The application does not silently
+remove the item or pretend the site's upload form will accept it.
+
+Primary platform references:
+
+- [Tumblr official API source](https://github.com/tumblr/docs/blob/master/api.md)
+- [Tumblr NPF specification](https://github.com/tumblr/docs/blob/master/npf-spec.md)
+- [X media upload](https://docs.x.com/x-api/media/upload-media)
+- [CurseForge author upload API](https://support.curseforge.com/support/solutions/articles/9000197321-curseforge-upload-api)
+- [CurseForge discovery API](https://docs.curseforge.com/rest-api/)
+- [Mod The Sims Sims 4 Sim guidelines](https://modthesims.info/wiki.php?title=MTS2:Creator_Guidelines/Sims_4_Sims)
+- [Mod The Sims upload-format errors](https://guidelines.modthesims.info/rubrics/4149/ts4/)
+- [LoversLab files surface](https://www.loverslab.com/files/) — site retrieval was
+  unavailable in the research tool; the public upload API remains unverified.
+
+Fixture tests cover exact copy/hash readback, omission of private lookup paths,
+HTML escaping, overwrite refusal, unapproved/traversal/stale inputs and truthful
+capabilities. No posts or private Sims were uploaded during development.
+
+## Native review interface
+
+The native `Creator Studio` window connects the same capture/review/share
+services as the CLI. Its source implementation selects Sims, includes every
+stored outfit/form, exposes master and GIF dimensions, exact frame rates,
+durations, motion/animation choices and lossless-frame retention. Music
+selection exposes trim start, loop, gain, fades and credits, with a bounded
+edited-waveform preview and native Windows playback of the edited PCM. The explicit current-renderer preview option keeps
+unresolved appearance gates visible.
+
+Generation saves the current draft to a new isolated source revision before
+capturing. Workers report finite progress and support cancellation/resume.
+Review supports filtering, batch approval/rejection, notes and selective
+regeneration while keeping previous outputs. One bounded display frame is
+cached; its cache is discarded when the source checksum changes. GIF and H.264
+MP4 review uses a native decoder worker with play, pause, seek and loop controls.
+Windows soundtrack playback uses Rodio 0.23/CPAL and the verified lossless edited
+soundtrack master; its sample progress drives video frame selection. Music
+audition uses the same edited PCM as the waveform. Audio hardware latency and
+real device behavior still require Windows acceptance. The explicit optional
+system-player action opens the original music source or selected exported
+capture, as labeled. Other hosts can review motion silently and export music
+without an audio device.
+
+Paused or hidden playback schedules no frame timer; the audio worker closes its
+device and blocks on commands. Only the latest requested seek and decoded frame
+are retained, so scrubbing cannot build an unbounded work queue. Closing or
+minimizing Creator Studio pauses playback. Source snapshots use a relative
+`../source-project` path so the outer capture bundle can be moved. Private review
+notes and native Sim IDs are excluded from automatically generated public labels.
+
+Sharing checks approval against the locked run manifest, not an `approved`
+boolean in imported request JSON. The native interface prepares a new selected
+platform pack, copies its caption/credits on request, and opens the platform
+handoff only after the creator clicks. It does not claim authenticated API
+publication. Actual Windows UI/keyboard, audio-device, game-appearance and
+platform-upload acceptance remain separate from source/fixture checks.

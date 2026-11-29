@@ -1,5 +1,7 @@
 # Creator Studio — owner requirement and implementation checkpoint
-Recorded 2026-11-28. Canonical scope for External CAS. The planner in this change is a source implementation checkpoint, not an encoder, finished studio, runtime acceptance, or release.
+Recorded and advanced 2026-11-28. Canonical scope for External CAS. Native capture, media, music, review and share-pack services are implemented in this development branch. Source-independent tests and an offscreen graphics probe do not close real installed-Sim fidelity, account publication or release gates.
+
+Use the [working CLI/native workflow](../native/creator/README.md), [verified technology review](CREATOR_STUDIO_RESEARCH.md), and [music/platform behavior](CREATOR_STUDIO_SHARING.md). The original scope below remains the acceptance target; optional targets are not advertised as shipped features.
 
 ## Product promise
 Select one or more real Sims, choose a style and optionally music, click Generate Share Pack, then review and publish. Automatically cover **every stored outfit in every base and occult/alternate form**, including multiple slots in the same category, unknown category IDs, hybrids, disguises and unusual/custom looks. Never invent a form or silently skip one. Expose unavailable/generated/transformation-only forms as unresolved until independently qualified. Allow creator selection, but default to all. No game launch required for qualified external rendering. Preserve original Tray, CC, saves and existing draft/undo state.
@@ -25,33 +27,42 @@ Select one or more real Sims, choose a style and optionally music, click Generat
 7. Share Pack: machine-readable local manifest with look/output identities, checksums, render/codec settings, source revision, selected CC provenance, missing requirements and license/attribution. Include user-approved Tray download package and only redistributable CC; otherwise creator links and dependencies, not proprietary files. Separate safe per-platform export directories. Redact local paths, account IDs, private Sim data not needed for post; never upload private capture by default.
 8. Publisher adapter: local export always works without accounts. Preview exact media/caption/tags/credits/platform account and obtain explicit publish action; supported OAuth/API where available, otherwise open platform compose/upload page and provide ready files/clipboard, never claim auto-upload when unsupported. Idempotent receipts, safe retry, rate limits, error states and actual remote post URL/readback. Per-platform live capability/limit detection or dated verified configuration (no invented universal limits). Support Tumblr, X, CurseForge, LoversLab, Mod The Sims first; Patreon, Boosty, Ko-fi, Discord, Reddit, Instagram, TikTok, YouTube Shorts, Bluesky, Mastodon as subsequent adapters. Respect each site's content rules and creator account permissions. No automatic posting in this checkpoint.
 
-## Research / adoption candidates (2026-11-28)
-These are primary-source candidates, not measured winners or installed dependencies. Evaluate upstream checkout/license, exact versions/commit, transitive native code, feature flags, security and performance before integration. Preserve GPL-3.0-or-later obligations and codec patent/distribution considerations. Rust-first application and software-codec path; optional OS/vendor driver/hardware and SIMD/assembly only clearly identified, measured and approved if outside the pure Rust rule. No mandatory FFmpeg, Python, Blender, Node, native codec SDK or browser runtime. External reference tools may be used solely for validation/benchmarking.
+## Current source implementation and technology decisions
 
-| Layer | Leading candidates and source | Decision / qualification |
-|---|---|---|
-| Renderer | existing wgpu 30.0.1 + eframe 0.36.2 (native/app/Cargo.toml); https://github.com/gfx-rs/wgpu | Reuse original scene, not a second engine. Headless offscreen renderer and readback in existing GPU context. https://docs.rs/headless-screenshot/latest/headless_screenshot/ is an API pattern, currently wgpu 29; don't add incompatible GPU dependency. |
-| NLE | https://github.com/storytold/filmcraft | Highest-priority reuse evaluation: native Rust timeline, exact integer time, edit/undo, egui, rendering, audio DSP, H.264/AAC/MP4 and export architecture. Alpha; upstream admits Windows, CPU export and format gaps. Audit isolated compatible crates; do not import entire app or assume its codecs work. |
-| Media hub | https://github.com/OxideAV/oxideav-workspace and https://oxideav.github.io/ | High-priority modular pure Rust codec/container/filters candidate, including H.264, AAC-LC, MP4, Matroska/WebM, FFV1, ProRes and animated WebP. Documentation differs by component; evaluate exact encoder/profile, mux and decoder conformance. Disable optional FFI hardware features for pure software baseline. |
-| H.264 / AAC | https://github.com/OxideAV/oxideav-h264 and FilmCraft h264/aac/isobmff crates | Compete for social MP4; independent external decoders, compatibility, rate control, color, A/V sync, speed, size and real platform ingest. No guarantee that either is production ready. |
-| AV1 | https://github.com/xiph/rav1e (docs.rs rav1e 0.8.1) | Rust encoder, default assembly optional; benchmark 8/10-bit, 4:2:0 and actual output. Pure software feature set first. Matroska/WebM/MP4 mux via tested media layer; AV1 not universal social upload. |
-| GIF | https://github.com/ImageOptim/gifski and https://github.com/ImageOptim/libimagequant; https://github.com/OxideAV/oxideav-gif; https://github.com/image-rs/image-gif | Prefer quality challenger gifski (temporal dithering/palette); audit actual dependency features and AGPL/commercial license obligations. Compare palette flicker, gradient/skin detail, loop timing, size, decode and GIF limits. |
-| PNG / APNG | https://github.com/image-rs/image-png; https://github.com/oxipng/oxipng; https://github.com/image-rs/image | Existing image stack + native PNG/APNG; lossless optimization only if independently decoded pixels/profile/alpha/animation semantics remain identical. |
-| WebP | https://github.com/OxideAV/oxideav-webp; https://docs.rs/zenwebp/latest/zenwebp/; https://github.com/image-rs/image-webp | Compare animated lossy/lossless/alpha encoders (license audit); image-webp established for lossless stills, not assumed animated encode. |
-| Audio decode | https://github.com/pdeljanov/symphonia | Mature pure Rust decoder/demuxer; enable verified needed formats; not an encoder. |
-| Audio playback | https://github.com/RustAudio/cpal and https://github.com/RustAudio/rodio | Native OS audio boundary; pin stable release and audit in-progress Rodio rewrite; sample-accurate offline mixer independent of preview device. |
-| Audio DSP | https://github.com/HEnquist/rubato (5.1.0 Nov 12); https://github.com/ejmahler/RustFFT; https://github.com/DaniilPak/librosa-rs | Rubato fixed-rate high-quality resampling; RustFFT/realfft beat/onset/spectral primitives; emerging librosa-rs candidate for onset, tempo, beat tracking, chroma and time stretch. Validate against reference and real tracks; manual markers always. |
-| Opus | https://docs.rs/opus-pure/latest/opus_pure/ and OxideAV / FilmCraft Opus | Evaluate pure Rust 48k audio encoding, pre-skip, stereo, sync, Ogg/WebM mappings, decoder and quality. |
-| Text and graphics | https://github.com/linebender/vello; https://github.com/pop-os/cosmic-text; https://github.com/linebender/resvg (canonical upstream verify before adopting) | Candidates for typography/SVG/GPU overlays; use existing egui fonts and renderer if stronger; avoid duplicate wgpu versions. |
-| Networking | https://github.com/seanmonstar/reqwest with rustls; https://github.com/ramosbugs/oauth2-rs; https://github.com/servo/html5ever | Native async supported API adapters; no embedded automation by default; use external browser handoff for unsupported publishing. |
-| Storage/jobs | existing serde/serde_json/sha2, portable session/cache; https://github.com/rayon-rs/rayon; https://github.com/crossbeam-rs/crossbeam | Existing ownership first; bounded one-shot workers, explicit cancellation and thread budgets. |
-| Discovery hubs | https://crates.io, https://docs.rs, https://lib.rs, https://github.com/topics/video-editor?l=rust, https://ml-rust.github.io/topics/video/ | Refresh source-backed challenger set at implementation time; newest is not necessarily fastest or best. Frontier vidr/containr/rav1r are Nov 2026 experimental candidates, not baseline. |
+The refreshed [primary-source challenger review](CREATOR_STUDIO_RESEARCH.md)
+records actual published crate APIs, dependencies and source identities, including
+FilmCraft, OxideAV, rusty_h264, rav1e, gifski/imagequant, image-rs, zenwebp,
+OxiPNG, vidr/containr/rav1r, Symphonia, Rubato, Rodio/CPAL and MP4 challengers.
+Newest is a candidate, not proof of quality or interoperability. The actual
+Cargo.lock and independent decode results decide this checkpoint's adoption.
 
-Platform references to verify per adapter: https://www.tumblr.com/docs/en/api/v2, https://docs.x.com/, https://docs.curseforge.com/, https://modthesims.info/, https://www.loverslab.com/. Do not infer creator-upload permission from a download/read API. Music references: https://developer.jamendo.com/v3.0, https://freesound.org/docs/api/, https://freemusicarchive.org/, https://ccmixter.org/, https://incompetech.com/music/, https://pixabay.com/music/, https://mixkit.co/free-stock-music/. Track-level rights, API terms, auth and platform support remain verification gates.
+| Boundary | Implemented source | Evidence / remaining gate |
+| --- | --- | --- |
+| Inventory | Every freshly parsed stored Sim/form/outfit; empty forms and unknown categories preserved; complete draft identity | Real parser fixtures; actual installed household matrix still required |
+| Render | Existing native character preparation, skinning and wgpu viewport; windowless target, exact size, padded readback, transparent pixels and deterministic time | Actual offscreen software-driver probe; current full native material/room/animation gates remain open |
+| Stills and motion | Seven PNG angles/cutouts; standing/orbit GIF and H.264/AAC MP4; cinematic cuts; combined per-Sim film; contact sheet; lossless PNG frames | Streaming format tests and independent FFmpeg decode oracle; real-Sim visual quality/Windows throughput not measured |
+| Music | Local decode, trim, resample, loop, fade, sample-peak guard, waveform/onset suggestions, float WAVE masters and exact-duration AAC | Generated audio/readback tests; onset suggestions are not a qualified automatic beat grid |
+| Recovery | Single-writer run, source/settings pins, verified resume, pending-write journal, per-frame receipts, selected regeneration and dependent-output invalidation | Interrupted publication/archive, corruption, cancellation and stale-review regression tests |
+| Native controls | Shared-service GUI/CLI; Sim selection, settings, music, progress, review/reject/regenerate and share preparation | Native source type-check; real interaction/Windows/UI acceptance still separate |
+| Sharing | Approved byte-verified public media packs, captions, tags, credits, upload/compose URLs for the five requested sites | Local fixtures; authenticated automatic upload and remote post readback remain unimplemented |
+
+The software encoding/processing path is Rust. The existing native graphics and
+optional audio interfaces still call operating-system/driver services. No product
+FFmpeg/Node/Python/Blender/browser runtime is introduced. External reference tools
+are permitted only as independent development validators.
+
+Lossless source frames stay separate from reduced-palette GIF and 4:2:0 H.264.
+The default studio uses 8K portrait stills and 4K60 portrait video; all dimensions
+and formats are explicit settings. The current renderer is RGBA8/sRGB; this is
+not a 10-bit/HDR renderer or a guarantee that source textures contain 8K detail.
+AV1, animated WebP/APNG, configurable lights/backgrounds, arbitrary camera
+keyframes, timeline rearrangement, side-by-side form layouts, automatic beat-cut
+alignment, licensed catalog browsing and downloadable Tray/CC packaging remain
+additional work. They are not implied by the implemented automatic capture set.
 
 ## Implementation acceptance backlog (do not check off based on source only)
 - [ ] Run locked Windows workspace fixture tests/build on this exact revision. Initial source planner tests cover multiple looks/forms, empty forms, source hash mismatch, duplicate identity, job path uniqueness and no repeated turntable endpoint.
-- [ ] Wire the planner to a revision-checked draft selection and native offscreen full-Sim capture command; CLI and native UI use one service. Proposed CLI: creator plan / generate / inspect / resume / export / publish (names are targets, not working commands).
+- [x] Implement the shared revision-checked capture service and native/CLI command surface. Source/fixture and offscreen tests are documented separately from real-Sim acceptance. Working commands: inventory, defaults, plan, capture, resume, inspect, verify, review, regenerate, share, platforms, music and doctor.
 - [ ] Test actual installed Sims: all stored outfits across categories/slots, multiple occult forms and hybrid/unknown/missing form cases; compare exact native identity and whole-Sim appearance to installed game/reference. Include different ages/species/body shapes and CC/accessories. Do not touch reserved Apex sessions.
 - [ ] Qualify deterministic standing, orbit and cinematic master render; full silhouette throughout, no seam duplicate, no clipped outfits, independent frame/decode checks; transparent PNG/alpha and color/lighting tests.
 - [ ] Benchmark real clips on Windows GPU/CPU, compare candidate implementations at matched dimensions/fps/bit depth/palette/quality and independently decode; measure end-to-end throughput, p95 UI response, VRAM/RAM, bytes, flicker, PSNR/SSIM or perceptual scores, A/V drift, startup and interruption recovery. No quality downgrade disguised as speed.
@@ -60,4 +71,23 @@ Platform references to verify per adapter: https://www.tumblr.com/docs/en/api/v2
 - [ ] Record actual Windows/native/game evidence separately, license/provenance and portable package, release audit and live Wiki parity before accepted release.
 
 ## Continuity
-Base main: dab9256664aa6158350cf3ff7139d359d6323c9e. Existing renderer and acceptance work preserved. The first source change is deliberately confined to a read-only Tray planner; no game or creator data, codec dependency, publishing auth or UI change. Local chat runtime has no Rust toolchain, Windows/game/CC session or authorized publishing test accounts. GitHub Windows CI is the next executable source gate; real app and game tests remain necessary. The runbook Wiki could not be fetched through the connector; do not claim live Wiki publication.
+
+Canonical branch: `creator-studio-foundation-20261128`, pull request
+[#46](https://github.com/Herbertofury/External-CAS/pull/46). Base main is
+`dab9256664aa6158350cf3ff7139d359d6323c9e`; the initial planner commit was
+`8fc4cf0cfafee8a2b7450344150a707410fba56f`. Its Windows workflow run
+`46211367880` succeeded. That historical result does not validate later changes.
+
+The current pass recovered the actual branch, installed the pinned Rust 1.99
+compiler in its isolated execution environment, and implemented the services
+rather than leaving a research-only checkpoint. The source-independent suite,
+independent media decoder test and offscreen software-driver probe have been
+exercised; exact final counts/CI lineage belong in the checkpoint receipt.
+
+No original Sims, game packages, creator CC, account credentials, private source
+receipts or generated private captures belong in the public repository. The
+available environment is Linux and has no authorized installed game/CC/Sim
+fixture for this task. Windows CI, actual Windows native operation, real selected
+Sim/occult appearance comparisons, account upload/readback and packaged-release
+acceptance must remain distinct. The Foundry runbook was read from its actual
+wiki checkout; the active Apex session remains untouched.
