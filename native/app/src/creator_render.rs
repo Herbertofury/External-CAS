@@ -716,4 +716,249 @@ mod tests {
                 .is_err()
         );
     }
+
+    /// Exercise the actual native App/Creator UI through eframe's headless test
+    /// context. This creates no window, display connection, listener or device
+    /// input. The optional image is a UI diagnostic, never Sim acceptance.
+    #[test]
+    #[ignore = "requires a native wgpu adapter with presentation view formats; optional EXTERNAL_CAS_UI_PROOF PNG path"]
+    fn actual_creator_ui_renders_offscreen_and_keyboard_toggle_works() {
+        use eframe::{App, egui, egui_wgpu};
+
+        let state = pollster::block_on(async {
+            let config = egui_wgpu::WgpuConfiguration::default();
+            let instance = config.wgpu_setup.new_instance().await;
+            egui_wgpu::RenderState::create(
+                &config,
+                &instance,
+                None,
+                egui_wgpu::RendererOptions::default(),
+            )
+            .await
+        })
+        .unwrap();
+        assert!(
+            state
+                .adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::VIEW_FORMATS),
+            "The real native UI requires its existing presentation texture views"
+        );
+        assert_eq!(state.target_format, wgpu::TextureFormat::Rgba8Unorm);
+        let ctx = egui::Context::default();
+        let mut cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        cc.wgpu_render_state = Some(state.clone());
+        let startup = crate::Startup {
+            exit_on_ready: true,
+            tab: Some("creator".into()),
+            ..Default::default()
+        };
+        let mut app = crate::Studio::new(&cc, startup, std::sync::Arc::new(AtomicBool::new(false)));
+        let mut frame = eframe::Frame::_new_kittest();
+        let size = [1440u32, 900u32];
+        let texture = state.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Actual Creator Studio offscreen UI diagnostic"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: state.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            command: true,
+            ..Default::default()
+        };
+        for index in 0..10 {
+            let events = if (4..8).contains(&index) {
+                vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::Key {
+                        key: egui::Key::C,
+                        physical_key: Some(egui::Key::C),
+                        pressed: index % 2 == 0,
+                        repeat: false,
+                        modifiers,
+                    },
+                ]
+            } else {
+                vec![]
+            };
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(size[0] as f32, size[1] as f32),
+                    )),
+                    // Let the real window's opening animation finish before
+                    // capturing; the test never changes the product's style.
+                    time: Some(index as f64 / 60. + if index >= 8 { 1. } else { 0. }),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.ui(ui, &mut frame),
+            );
+            if index == 4 {
+                assert!(
+                    !app.creator.open,
+                    "The real keyboard shortcut must close the panel"
+                );
+            }
+            if index == 6 {
+                assert!(
+                    app.creator.open,
+                    "The real keyboard shortcut must reopen the panel"
+                );
+            }
+            let paint_jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
+            assert!(!paint_jobs.is_empty());
+            let screen = egui_wgpu::ScreenDescriptor {
+                size_in_pixels: size,
+                pixels_per_point: output.pixels_per_point,
+            };
+            let mut renderer = state.renderer.write();
+            for (id, deltas) in &output.textures_delta.set {
+                for delta in deltas {
+                    renderer.update_texture(&state.device, &state.queue, *id, delta);
+                }
+            }
+            let mut encoder = state.device.create_command_encoder(&Default::default());
+            let additional = renderer.update_buffers(
+                &state.device,
+                &state.queue,
+                &mut encoder,
+                &paint_jobs,
+                &screen,
+            );
+            {
+                let mut pass = encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Actual native Creator UI"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    })
+                    .forget_lifetime();
+                renderer.render(&mut pass, &paint_jobs, &screen);
+            }
+            state
+                .queue
+                .submit(additional.into_iter().chain([encoder.finish()]));
+            for id in &output.textures_delta.free {
+                renderer.free_texture(id);
+            }
+            output.textures_delta.clear();
+        }
+        assert_eq!(app.tab.name(), "creator");
+        assert!(app.creator.open && !app.creator.is_busy());
+        assert!(app.session.worker.is_none());
+        assert!(app.errors.is_empty(), "{:?}", app.errors);
+        let creator_id = egui::Id::new("native-creator-studio");
+        let creator_rect = ctx.memory(|memory| memory.area_rect(creator_id)).unwrap();
+        for offset in [egui::vec2(32., 32.), egui::vec2(32., 90.)] {
+            assert_eq!(
+                ctx.layer_id_at(creator_rect.min + offset)
+                    .map(|layer| layer.id),
+                Some(creator_id),
+                "Background CAS badges and status text must not cover Creator controls"
+            );
+        }
+
+        let row = size[0] * 4;
+        let padded =
+            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = state.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Native UI diagnostic readback"),
+            size: u64::from(padded) * u64::from(size[1]),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = state.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(size[1]),
+                },
+            },
+            texture.size(),
+        );
+        let submission = state.queue.submit([encoder.finish()]);
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = send.send(result);
+            });
+        state
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .unwrap();
+        receive.try_recv().unwrap().unwrap();
+        let mapped = buffer.slice(..).get_mapped_range().unwrap();
+        let rgba = mapped
+            .chunks_exact(padded as usize)
+            .flat_map(|line| line[..row as usize].iter().copied())
+            .collect::<Vec<_>>();
+        drop(mapped);
+        buffer.unmap();
+        assert_eq!(rgba.len(), size[0] as usize * size[1] as usize * 4);
+        assert!(rgba.chunks_exact(4).filter(|p| p[0] > 80).count() > 10_000);
+        if let Some(path) = std::env::var_os("EXTERNAL_CAS_UI_PROOF") {
+            let path = PathBuf::from(path);
+            let image = std::fs::File::create_new(&path).unwrap();
+            external_cas_creator::media::write_png(
+                image,
+                external_cas_creator::Dimensions {
+                    width: size[0],
+                    height: size[1],
+                },
+                &rgba,
+            )
+            .unwrap();
+            let adapter = state.adapter.get_info();
+            serde_json::to_writer_pretty(
+                std::fs::File::create_new(path.with_extension("json")).unwrap(),
+                &serde_json::json!({
+                    "mode":"actual Studio::ui through eframe headless test context",
+                    "width":size[0],"height":size[1],
+                    "adapter":adapter.name,"backend":format!("{:?}",adapter.backend),
+                    "device_type":format!("{:?}",adapter.device_type),
+                    "ui_tab":"creator","keyboard_toggle_verified":true,
+                    "creator_layer_verified":true,
+                    "empty_state":true,"window_created":false,
+                    "session_storage_enabled":false,"native_sim_acceptance":false,
+                    "rgba_sha256":external_cas_creator::hex_sha256(&rgba),
+                }),
+            )
+            .unwrap();
+        }
+    }
 }

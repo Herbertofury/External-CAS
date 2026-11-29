@@ -340,28 +340,22 @@ fn soundtrack(
     let receipt_path = format!("audio/{frames}-video-frames/edit.json");
     let samples =
         audio::frames_for_video(u64::from(frames), rate.numerator, rate.denominator, 48000)?;
+    let pcm_bytes = samples.checked_mul(8).ok_or("Soundtrack size overflow")?;
+    if pcm_bytes > choice.memory_limit_bytes / 2 {
+        return Err(format!(
+            "Soundtrack needs {pcm_bytes} bytes plus encoding buffers; increase the music memory budget in a new capture plan"
+        ));
+    }
     if store.contains_verified(&path)? && store.contains_verified(&receipt_path)? {
         // Reuse the exact edited float PCM for equal-duration cuts. Fades and
         // sample counts are duration-specific; no whole source is decoded again.
-        let mut reader = hound::WavReader::open(store.path(&path)?).map_err(|e| e.to_string())?;
-        let spec = reader.spec();
-        if spec.channels != 2
-            || spec.sample_rate != 48000
-            || spec.sample_format != hound::SampleFormat::Float
-            || spec.bits_per_sample != 32
-            || u64::from(reader.duration()) != samples
-        {
-            return Err(
-                "Cached soundtrack format or duration differs from the immutable plan".into(),
-            );
-        }
-        let mut pcm = Vec::new();
-        for sample in reader.samples::<f32>() {
-            if pcm.len() % 8192 == 0 {
-                canceled(cancel)?;
-            }
-            pcm.push(sample.map_err(|e| e.to_string())?);
-        }
+        let pcm = audio::read_wave_master(
+            &store.path(&path)?,
+            &store.manifest.artifacts[&path].sha256,
+            samples,
+            choice.memory_limit_bytes,
+            cancel,
+        )?;
         return Ok(Some(media::AudioTrack {
             sample_rate: 48000,
             interleaved_stereo: pcm,
@@ -372,6 +366,8 @@ fn soundtrack(
             source_path: choice.path.clone(),
             expected_source_sha256: Some(choice.sha256.clone()),
             trim_start_ms: choice.trim_start_ms,
+            trim_end_ms: choice.trim_end_ms,
+            memory_limit_bytes: choice.memory_limit_bytes,
             loop_source: choice.loop_source,
             gain_db: choice.gain_db,
             fade_in_ms: choice.fade_in_ms,
@@ -388,7 +384,21 @@ fn soundtrack(
         },
         cancel,
     )?;
-    if !store.contains_verified(&path)? {
+    if store.contains_verified(&path)? {
+        // A crash can publish the WAVE before its edit receipt. Never attach a
+        // newly computed receipt to different preserved PCM, or encode a movie
+        // with audio that disagrees with its review soundtrack after an upgrade.
+        let preserved = audio::read_wave_master(
+            &store.path(&path)?,
+            &store.manifest.artifacts[&path].sha256,
+            samples,
+            choice.memory_limit_bytes,
+            cancel,
+        )?;
+        if preserved != audio.interleaved_stereo {
+            return Err("Preserved soundtrack differs from the recovered music edit; keep this capture and create a new run".into());
+        }
+    } else {
         let mut stage = store.stage(&path)?;
         {
             let mut writer = hound::WavWriter::new(
@@ -493,6 +503,10 @@ fn capture_motion(
     let mut master_receipts = Vec::new();
     let (mut vi, mut gi) = (0, 0);
     let video_count = if video || masters { count } else { 0 };
+    let reuse_video_for_gif = settings.gif_size.width <= settings.video_size.width
+        && settings.gif_size.height <= settings.video_size.height
+        && u64::from(settings.gif_size.width) * u64::from(settings.video_size.height)
+            == u64::from(settings.video_size.width) * u64::from(settings.gif_size.height);
     // Merge exact rational sample times. Equal timestamps reuse one render;
     // other GIF frames use their own time instead of dropping/duplicating video frames.
     while vi < video_count || gi < gif_count {
@@ -511,7 +525,8 @@ fn capture_motion(
             if let Some(writer) = &mut video_writer {
                 writer.push_frame(vi, &rgba)?;
             }
-            let same_sample = gi < gif_count
+            let same_sample = reuse_video_for_gif
+                && gi < gif_count
                 && vt == gt
                 && timeline::motion_sample(motion, vi, count, settings.fps, &settings)?
                     == timeline::motion_sample(motion, gi, gif_count, settings.gif_fps, &settings)?;
@@ -535,8 +550,16 @@ fn capture_motion(
         } else {
             let sample =
                 timeline::motion_sample(motion, gi, gif_count, settings.gif_fps, &settings)?;
-            let rgba = renderer.render(sample, settings.video_size, false, cancel)?;
-            let scaled = timeline::resize_rgba(&rgba, settings.video_size, settings.gif_size)?;
+            // Different output compositions need their own camera projection.
+            // Never stretch a landscape render into a portrait GIF or silently
+            // upscale from a smaller video master.
+            let render_size = if reuse_video_for_gif {
+                settings.video_size
+            } else {
+                settings.gif_size
+            };
+            let rgba = renderer.render(sample, render_size, false, cancel)?;
+            let scaled = timeline::resize_rgba(&rgba, render_size, settings.gif_size)?;
             gif_writer
                 .as_mut()
                 .ok_or("GIF writer missing")?

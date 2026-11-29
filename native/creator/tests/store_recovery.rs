@@ -3,6 +3,68 @@ use common::{Fixture, fast_settings};
 use external_cas_creator::{Artifact, Review, RunStore, hex_sha256};
 use std::{fs, io::Write};
 
+#[test]
+fn portable_source_project_survives_a_bundle_rename_without_rewriting_its_plan() {
+    let fixture = Fixture::new();
+    let original = fs::read(fixture.source.join(common::HOUSEHOLD)).unwrap();
+    let bundle = fixture.root.path().join("capture-bundle");
+    fs::create_dir(&bundle).unwrap();
+    fs::rename(&fixture.project.directory, bundle.join("source-project")).unwrap();
+    let mut plan = fixture.plan(fast_settings());
+    plan.source.project = "../source-project".into();
+    let store = RunStore::create(&bundle.join("capture"), plan).unwrap();
+    assert_eq!(
+        store.source_project().unwrap(),
+        fs::canonicalize(bundle.join("source-project")).unwrap()
+    );
+    let plan_bytes = fs::read(store.root().join("capture-plan.json")).unwrap();
+    drop(store);
+    let moved = fixture.root.path().join("renamed-portable-bundle");
+    fs::rename(&bundle, &moved).unwrap();
+    let reopened = RunStore::open(&moved.join("capture")).unwrap();
+    assert_eq!(
+        reopened.source_project().unwrap(),
+        fs::canonicalize(moved.join("source-project")).unwrap()
+    );
+    let project = external_cas_tray::reopen_project(&reopened.source_project().unwrap()).unwrap();
+    let draft = external_cas_tray::ProjectDraft::from_project(&project).unwrap();
+    reopened.plan.verify_draft(&draft).unwrap();
+    assert!(project.check_source_conflicts().is_empty());
+    assert_eq!(
+        fs::read(reopened.root().join("capture-plan.json")).unwrap(),
+        plan_bytes
+    );
+    assert_eq!(
+        fs::read(fixture.source.join(common::HOUSEHOLD)).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn portable_source_project_rejects_unrecognized_relative_references() {
+    let fixture = Fixture::new();
+    let mut store = RunStore::create(&fixture.run_path(), fixture.plan(fast_settings())).unwrap();
+    let absolute = fixture.project.directory.clone();
+    assert_eq!(store.source_project().unwrap(), absolute);
+    for unsafe_reference in [
+        "",
+        "source-project",
+        "./source-project",
+        "../other-project",
+        "../../source-project",
+        "../source-project/..",
+        "../source-project/nested",
+        "../source-project/../../outside",
+        "..\\..\\source-project",
+    ] {
+        store.plan.source.project = unsafe_reference.into();
+        assert!(
+            store.source_project().is_err(),
+            "Unexpectedly accepted {unsafe_reference:?}"
+        );
+    }
+}
+
 fn receipt(path: &str, bytes: &[u8]) -> Artifact {
     Artifact {
         path: path.into(),

@@ -46,6 +46,15 @@ original authors is implied.
   and audioadapter-buffers 5.1.0 (MIT), and Hound 3.5.1 (Apache-2.0).
   No music or game/creator content is bundled. The independent FFmpeg test
   oracle is not a product runtime dependency or redistributed encoder.
+- Creator Studio native Windows playback uses Rodio 0.23.0
+  (MIT OR Apache-2.0), with its `playback` feature and default decoder features
+  disabled, and CPAL 0.18.2 (Apache-2.0) for the operating system audio device.
+  Rodio's source is copyright The Rodio Project Contributors. Exact upstream
+  license declarations are retained at
+  <https://docs.rs/crate/rodio/0.23.0/source/Cargo.toml> and
+  <https://docs.rs/crate/cpal/0.18.2/source/Cargo.toml>.
+  The application supplies already edited PCM; these dependencies do not
+  download music or invoke an external encoder.
 - Creator console cancellation uses `ctrlc` 3.5.3 (MIT OR Apache-2.0).
   The headless renderer uses `pollster` 0.4.0 (MIT) for initialization.
 

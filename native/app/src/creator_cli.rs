@@ -127,7 +127,8 @@ Planning options
 
 Music options
   --music FILE (plan) / --file FILE (music)
-  --music-start-ms N --music-gain-db N --music-fade-in-ms N --music-fade-out-ms N
+  --music-start-ms N --music-end-ms N --music-memory-mib N (default 512)
+  --music-gain-db N --music-fade-in-ms N --music-fade-out-ms N
   --music-loop --music-title TEXT --music-artist TEXT --music-license TEXT
   --music-url URL
 
@@ -192,6 +193,8 @@ impl Arguments {
             "--out",
             "--duration-ms",
             "--music-start-ms",
+            "--music-end-ms",
+            "--music-memory-mib",
             "--music-gain-db",
             "--music-fade-in-ms",
             "--music-fade-out-ms",
@@ -241,6 +244,94 @@ impl Arguments {
         }
         Ok(result)
     }
+    fn validate_command(&self, command: &str) -> Result<()> {
+        let allowed: &[&str] = match command {
+            "defaults" | "platforms" => &[],
+            "inventory" => &["--project"],
+            "plan" => &[
+                "--project",
+                "--game-root",
+                "--run",
+                "--sim",
+                "--assets",
+                "--character-assets",
+                "--config",
+                "--still-size",
+                "--video-size",
+                "--gif-size",
+                "--fps",
+                "--gif-fps",
+                "--standing-ms",
+                "--turntable-ms",
+                "--cinematic-ms",
+                "--transition-frames",
+                "--qp",
+                "--gif-quality",
+                "--no-masters",
+                "--no-gifs",
+                "--no-videos",
+                "--no-stills",
+                "--no-cinematic",
+                "--no-film",
+                "--still-standing",
+                "--animate-turntable",
+                "--allow-preview",
+                "--music",
+            ],
+            "capture" | "resume" => &["--run", "--json-progress"],
+            "inspect" | "verify" => &["--run"],
+            "review" => &[
+                "--run",
+                "--artifact",
+                "--approve",
+                "--reject",
+                "--pending",
+                "--note",
+            ],
+            "regenerate" => &["--run", "--artifact", "--prepare-only", "--json-progress"],
+            "share" => &[
+                "--run",
+                "--platform",
+                "--out",
+                "--artifact",
+                "--title",
+                "--caption",
+                "--tag",
+                "--credit",
+            ],
+            "music" => &["--file", "--out", "--duration-ms"],
+            "doctor" => &["--gpu"],
+            _ => return Err(format!("Unknown command {command}; see --help")),
+        };
+        let music = [
+            "--music-start-ms",
+            "--music-end-ms",
+            "--music-memory-mib",
+            "--music-gain-db",
+            "--music-fade-in-ms",
+            "--music-fade-out-ms",
+            "--music-loop",
+            "--music-title",
+            "--music-artist",
+            "--music-license",
+            "--music-url",
+        ];
+        for key in self.values.keys().chain(self.flags.iter()) {
+            if key == "--help" || allowed.contains(&key.as_str()) {
+                continue;
+            }
+            if matches!(command, "plan" | "music") && music.contains(&key.as_str()) {
+                if command == "plan" && self.get("--music").is_none() {
+                    return Err(format!("{key} requires --music FILE when planning"));
+                }
+                continue;
+            }
+            return Err(format!(
+                "{key} is not supported by {command}; capture settings belong to an immutable plan"
+            ));
+        }
+        Ok(())
+    }
     fn get(&self, key: &str) -> Option<&str> {
         self.values
             .get(key)
@@ -282,6 +373,10 @@ pub fn main_args(args: Vec<String>) -> i32 {
     if options.flag("--help") {
         print!("{HELP}");
         return 0;
+    }
+    if let Err(error) = options.validate_command(command) {
+        eprintln!("{error}");
+        return 2;
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let signal = cancel.clone();
@@ -476,9 +571,9 @@ fn share(options: &Arguments, cancel: &AtomicBool) -> Result<serde_json::Value> 
         if artifact.review != Review::Approved {
             return Err(format!("Approve {} before sharing", artifact.path));
         }
-        if artifact.kind == "master_index" || artifact.kind.starts_with("history/") {
+        if !creator::share::is_shareable_artifact(artifact) {
             if explicit {
-                return Err("Choose a current media output, not a private master index or historical version".into());
+                return Err("Choose a current image, GIF or video output for sharing".into());
             }
             continue;
         }
@@ -538,6 +633,8 @@ fn music(options: &Arguments, cancel: &AtomicBool) -> Result<serde_json::Value> 
             expected_source_sha256: Some(choice.sha256),
             output_frames: frames,
             trim_start_ms: choice.trim_start_ms,
+            trim_end_ms: choice.trim_end_ms,
+            memory_limit_bytes: choice.memory_limit_bytes,
             gain_db: choice.gain_db,
             fade_in_ms: choice.fade_in_ms,
             fade_out_ms: choice.fade_out_ms,
@@ -668,6 +765,14 @@ fn music_choice(options: &Arguments, key: &str) -> Result<Option<MusicChoice>> {
         sha256: hash_file(&path)?,
         path,
         trim_start_ms: options.number("--music-start-ms", 0)?,
+        trim_end_ms: options
+            .get("--music-end-ms")
+            .map(|_| options.number("--music-end-ms", 0))
+            .transpose()?,
+        memory_limit_bytes: options
+            .number::<u64>("--music-memory-mib", 512)?
+            .checked_mul(1024 * 1024)
+            .ok_or("Music memory budget overflows")?,
         gain_db: options.number("--music-gain-db", 0.)?,
         fade_in_ms: options.number("--music-fade-in-ms", 300)?,
         fade_out_ms: options.number("--music-fade-out-ms", 800)?,
@@ -693,5 +798,39 @@ mod tests {
         assert!(parse_sim_id("sim-42").is_err());
         assert!(rate("60/0").is_err());
         assert!(size("0x100").is_err());
+        let stale = Arguments::parse(
+            ["--run", "capture", "--qp", "30"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap();
+        assert!(
+            stale
+                .validate_command("resume")
+                .unwrap_err()
+                .contains("--qp")
+        );
+        let orphan = Arguments::parse(["--music-loop"].into_iter().map(String::from)).unwrap();
+        assert!(
+            orphan
+                .validate_command("plan")
+                .unwrap_err()
+                .contains("requires --music")
+        );
+        assert!(Arguments::default().validate_command("unknown").is_err());
+        let music = Arguments::parse(
+            [
+                "--file",
+                "track.wav",
+                "--music-end-ms",
+                "1000",
+                "--music-memory-mib",
+                "64",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .unwrap();
+        assert!(music.validate_command("music").is_ok());
     }
 }

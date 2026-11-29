@@ -161,6 +161,7 @@ approved-media share packs for Tumblr, X, CurseForge, LoversLab and Mod The Sims
 The native Creator Studio screen and `external-cas-cli.exe` use the same service.
 See [commands and output behavior](native/creator/README.md),
 [current Rust technology decisions](docs/CREATOR_STUDIO_RESEARCH.md),
+[executed validation and remaining gates](docs/CREATOR_STUDIO_VALIDATION.md),
 [music/sharing boundaries](docs/CREATOR_STUDIO_SHARING.md) and
 [the full goal/acceptance backlog](docs/CREATOR_STUDIO.md).
 This remains a development source checkpoint: the existing complete native

@@ -55,6 +55,7 @@ external-cas-cli plan --project 'D:\CAS\MyProject' `
   --game-root 'D:\Games\The Sims 4' --assets 'D:\SimsUser\Mods' `
   --run 'D:\Captures\MySim-01' --config 'D:\CAS\creator-settings.json' `
   --music 'D:\Music\SelectedTrack.flac' --music-loop `
+  --music-start-ms 15000 --music-end-ms 45000 --music-memory-mib 512 `
   --music-title 'Track title' --music-artist 'Artist' --music-license 'License reference' `
   --allow-preview
 
@@ -87,6 +88,13 @@ resolved resource pins, music, settings or emitted files require attention; the
 application will not silently mix old and new looks. Make a fresh plan for new
 source revisions or quality/timing choices.
 
+Options are scoped to their commands: passing a quality or timing option to
+`resume` is an error, not an ignored request to change an existing plan. The
+music trim end is optional; the working-memory budget is explicit and defaults
+to 512 MiB. Long sources or edits that exceed it are refused without silently
+truncating the selected music. Use a shorter source range or a larger budget
+when making the plan. The standalone `music` command uses the same edit service.
+
 ## Native workflow
 
 Open **Creator Studio** from the native navigation or press **Ctrl+Shift+C**.
@@ -96,11 +104,29 @@ finite capture service as the CLI. Closing the studio hides its controls;
 Cancel and app shutdown stop work at a safe boundary. Reopen a run to resume,
 inspect failures, preview captures, approve/reject or regenerate selected media.
 
+GIF and MP4 review has native play/pause/seek/loop controls. Windows music
+audition plays the actual edited PCM; movie review uses the verified cached
+soundtrack. Paused or hidden playback does not schedule a frame timer. A run
+restores its music controls when opened; reviewing an existing run does not
+discard edits being prepared for a future capture.
+
+The GUI saves `source-project` beside `capture` inside the chosen new bundle.
+Move the outer bundle to relocate that snapshot and its run together. Explicit
+game/CC roots and the original selected music retain their recorded paths and
+hashes. A changed source still requires a new plan.
+
 Review decisions refer to the exact file checksum. Regeneration archives old
 files and their review decisions, resets new outputs to Pending, and invalidates
 dependent contact sheets/films. Current approved media alone can enter a new
 share pack. Capture plans, private source snapshots, package paths and original
 CC are never collected into that media pack.
+
+Only current image, GIF and video outputs are shareable. Soundtrack masters,
+edit receipts and frame indices remain private even if approved for internal
+review. A new capture is required to change soundtrack masters or source
+settings. Sharing currently prepares reviewed files and a site handoff; an
+authenticated posting client, downloadable Sim/CC archive creation and remote
+publication readback are not implemented.
 
 ## Module ownership and invariants
 
@@ -111,6 +137,7 @@ CC are never collected into that media pack.
 | `run` | Finite jobs, source checks, exact per-look/film media and lossless frame reuse |
 | `media` | Streaming PNG/GIF/H.264/AAC/MP4; explicit color, alpha, geometry and time |
 | `audio` | Local decode, trim, resample, loop, fade, sample-peak guard and waveform/onset suggestions |
+| `preview` | Bounded native GIF/H.264 playback with exact timestamps, seeking and verified source identity |
 | `store` | Single-writer lock, atomic publication, crash journal, hashes and review/history |
 | `share` | Current approval checks, public-only packs, credits and truthful platform handoff |
 
@@ -144,5 +171,6 @@ cargo test -p external-cas-creator --test media independent_media_decode_oracle 
 ```
 
 See [technology decisions](../../docs/CREATOR_STUDIO_RESEARCH.md),
+[executed validation](../../docs/CREATOR_STUDIO_VALIDATION.md),
 [music/sharing behavior](../../docs/CREATOR_STUDIO_SHARING.md) and
 [the original goal/acceptance checklist](../../docs/CREATOR_STUDIO.md).

@@ -95,6 +95,8 @@ pub struct State {
     music_license: String,
     music_url: String,
     music_trim_ms: u64,
+    music_trim_end_ms: Option<u64>,
+    music_memory_mib: u64,
     music_gain_db: f32,
     music_fade_in_ms: u64,
     music_fade_out_ms: u64,
@@ -140,6 +142,8 @@ impl Default for State {
             music_license: String::new(),
             music_url: String::new(),
             music_trim_ms: 0,
+            music_trim_end_ms: None,
+            music_memory_mib: 512,
             music_gain_db: 0.0,
             music_fade_in_ms: 300,
             music_fade_out_ms: 800,
@@ -238,6 +242,10 @@ impl State {
                                 .into();
                     }
                     Ok(Finished::Run(snapshot)) => {
+                        let plan_changed = self.run.as_ref().is_none_or(|old| {
+                            old.root != snapshot.root
+                                || old.manifest.plan_sha256 != snapshot.manifest.plan_sha256
+                        });
                         let changed = self.run.as_ref().is_none_or(|old| {
                             old.root != snapshot.root
                                 || old.manifest.revision != snapshot.manifest.revision
@@ -297,7 +305,42 @@ impl State {
                                 self.preview = None;
                             }
                         }
-                        self.settings = snapshot.plan.settings.clone();
+                        if plan_changed {
+                            self.stop_playback();
+                            self.settings = snapshot.plan.settings.clone();
+                            self.music_enabled = snapshot.plan.music.is_some();
+                            if let Some(music) = &snapshot.plan.music {
+                                self.music_path = Some(music.path.clone());
+                                self.music_title = music.title.clone();
+                                self.music_artist = music.artist.clone();
+                                self.music_license = music.license.clone();
+                                self.music_url = music.source_url.clone();
+                                self.music_trim_ms = music.trim_start_ms;
+                                self.music_trim_end_ms = music.trim_end_ms;
+                                self.music_memory_mib =
+                                    music.memory_limit_bytes.div_ceil(1024 * 1024);
+                                self.music_gain_db = music.gain_db;
+                                self.music_fade_in_ms = music.fade_in_ms;
+                                self.music_fade_out_ms = music.fade_out_ms;
+                                self.music_loop = music.loop_source;
+                            } else {
+                                self.music_path = None;
+                                self.music_title.clear();
+                                self.music_artist.clear();
+                                self.music_license.clear();
+                                self.music_url.clear();
+                                self.music_trim_ms = 0;
+                                self.music_trim_end_ms = None;
+                                self.music_memory_mib = 512;
+                                self.music_gain_db = 0.0;
+                                self.music_fade_in_ms = 300;
+                                self.music_fade_out_ms = 800;
+                                self.music_loop = true;
+                            }
+                            self.music_waveform.clear();
+                            self.music_beats.clear();
+                            self.music_preview_seconds = 0.0;
+                        }
                         self.run = Some(snapshot);
                     }
                     Ok(Finished::Preview { key, size, rgba }) => {
@@ -451,7 +494,7 @@ impl State {
             }
         }
         let mut open = self.open;
-        egui::Window::new("Creator Studio").id(egui::Id::new("native-creator-studio")).open(&mut open).default_size([860., 760.]).resizable(true).show(ctx, |ui| {
+        egui::Window::new("Creator Studio").id(egui::Id::new("native-creator-studio")).order(egui::Order::Foreground).open(&mut open).default_size([860., 760.]).resizable(true).show(ctx, |ui| {
             ui.heading("Capture every look. Review it. Share it.");
             ui.label("Stills · standing GIF/video · full 360 · cinematic outfit cuts · complete Sim film");
             ui.label(egui::RichText::new(&self.status).strong());
@@ -571,6 +614,11 @@ impl State {
             path,
             sha256: String::new(),
             trim_start_ms: self.music_trim_ms,
+            trim_end_ms: self.music_trim_end_ms,
+            memory_limit_bytes: self
+                .music_memory_mib
+                .checked_mul(1024 * 1024)
+                .ok_or("Music memory budget overflows")?,
             gain_db: self.music_gain_db,
             fade_in_ms: self.music_fade_in_ms,
             fade_out_ms: self.music_fade_out_ms,
@@ -593,6 +641,16 @@ impl State {
                     if let Some(path) = &self.music_path { ui.label(path.file_name().unwrap_or_default().to_string_lossy()); }
                 });
                 ui.horizontal_wrapped(|ui| { ui.label("Trim start"); ui.add(egui::DragValue::new(&mut self.music_trim_ms).speed(100).suffix(" ms")); ui.label("Gain"); ui.add(egui::DragValue::new(&mut self.music_gain_db).speed(0.5).range(-96.0..=36.0).suffix(" dB")); ui.checkbox(&mut self.music_loop, "Loop to fit"); });
+                ui.horizontal_wrapped(|ui| {
+                    let mut trim_end = self.music_trim_end_ms.is_some();
+                    if ui.checkbox(&mut trim_end, "Set trim end").changed() {
+                        self.music_trim_end_ms = trim_end.then_some(self.music_trim_ms.saturating_add(u64::from(self.music_preview_ms)));
+                    }
+                    if let Some(end) = &mut self.music_trim_end_ms { ui.add(egui::DragValue::new(end).speed(100).suffix(" ms")); }
+                    ui.label("Working memory budget");
+                    ui.add(egui::DragValue::new(&mut self.music_memory_mib).range(1..=u64::MAX / (1024 * 1024)).speed(64).suffix(" MiB"));
+                });
+                ui.label("The selected interval is decoded into memory. For long tracks, set a trim end or raise the explicit budget; oversized edits fail without truncation.");
                 ui.horizontal(|ui| { ui.label("Fade in / out"); ui.add(egui::DragValue::new(&mut self.music_fade_in_ms).speed(100).suffix(" ms")); ui.add(egui::DragValue::new(&mut self.music_fade_out_ms).speed(100).suffix(" ms")); });
                 egui::Grid::new("creator-music-credit").show(ui, |ui| {
                     ui.label("Track title"); ui.text_edit_singleline(&mut self.music_title); ui.end_row();
@@ -604,13 +662,13 @@ impl State {
                     ui.add(egui::DragValue::new(&mut self.music_preview_ms).range(100..=600_000).speed(100).suffix(" ms analysis"));
                     if ui.add_enabled(self.music_path.is_some(), egui::Button::new("Preview edited music")).clicked() {
                         if let Some(path) = self.music_path.clone() {
-                            let edit = creator::audio::AudioEdit { source_path: path, trim_start_ms: self.music_trim_ms, loop_source: self.music_loop, gain_db: self.music_gain_db, fade_in_ms: self.music_fade_in_ms, fade_out_ms: self.music_fade_out_ms, output_frames: u64::from(self.music_preview_ms) * 48, ..Default::default() };
+                            let edit = creator::audio::AudioEdit { source_path: path, trim_start_ms: self.music_trim_ms, trim_end_ms: self.music_trim_end_ms, memory_limit_bytes: self.music_memory_mib.saturating_mul(1024 * 1024), loop_source: self.music_loop, gain_db: self.music_gain_db, fade_in_ms: self.music_fade_in_ms, fade_out_ms: self.music_fade_out_ms, output_frames: u64::from(self.music_preview_ms) * 48, ..Default::default() };
                             self.start(ctx, "Decoding music and preparing its edited waveform…", move |cancel, _, _| { let audio = creator::audio::render_edit(&edit, &cancel)?; Ok(Finished::Music { waveform: audio.waveform, beats: audio.beats_seconds, seconds: edit.output_frames as f64 / 48000.0, samples: audio.interleaved_stereo, sample_rate: audio.sample_rate }) });
                         }
                     }
                     if ui.add_enabled(self.music_path.is_some(), egui::Button::new("Listen in system player")).clicked() { if let Some(path) = self.music_path.clone() { self.open_file(ctx, path); } }
                 });
-                ui.label("Native preview plays the edited trim, loop, fades and gain. The optional system-player action opens the original track.");
+                ui.label("Preview edited music renders the current trim, loop, fades and gain. After changing them, preview again to hear the new edit. The optional system-player action opens the original track.");
                 if self.audio_motion_key.is_none() { self.audio_controls(ui); }
                 if !self.music_waveform.is_empty() {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.0), 85.0), egui::Sense::hover());
@@ -629,6 +687,17 @@ impl State {
     fn review_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("2. Review captured looks");
         let busy = self.worker.is_some();
+        let soundtrack_selected = self.run.as_ref().is_some_and(|run| {
+            self.selected_artifacts
+                .iter()
+                .filter_map(|path| run.manifest.artifacts.get(path))
+                .any(|artifact| {
+                    matches!(
+                        artifact.kind.as_str(),
+                        "music_master" | "music_edit_receipt"
+                    )
+                })
+        });
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Open capture run…").clicked() {
@@ -790,7 +859,7 @@ impl State {
                 }
                 if ui
                     .add_enabled(
-                        !self.selected_artifacts.is_empty(),
+                        !self.selected_artifacts.is_empty() && !soundtrack_selected,
                         egui::Button::new("Regenerate selected"),
                     )
                     .clicked()
@@ -798,6 +867,7 @@ impl State {
                     self.resume(ctx, self.selected_artifacts.iter().cloned().collect());
                 }
             });
+            if soundtrack_selected { ui.label("Regenerate the soundtrack from the music controls in a new capture. Select only images or motion cuts for selective regeneration."); }
             ui.horizontal(|ui| {
                 ui.label("Review note");
                 ui.text_edit_singleline(&mut self.review_note);
@@ -902,23 +972,25 @@ impl State {
                     let frames = artifact
                         .frames
                         .ok_or("Soundtrack has no duration receipt")?;
-                    let edit = creator::audio::AudioEdit {
-                        source_path: store.path(&key)?,
-                        expected_source_sha256: Some(artifact.sha256.clone()),
-                        output_frames: frames,
-                        output_sample_rate: 48000,
-                        fade_in_ms: 0,
-                        fade_out_ms: 0,
-                        peak_ceiling_dbfs: 0.0,
-                        ..Default::default()
-                    };
-                    let audio = creator::audio::render_edit(&edit, &cancel)?;
+                    let budget = store
+                        .plan
+                        .music
+                        .as_ref()
+                        .map_or(512 * 1024 * 1024, |music| music.memory_limit_bytes);
+                    let samples = creator::audio::read_wave_master(
+                        &store.path(&key)?,
+                        &artifact.sha256,
+                        frames,
+                        budget,
+                        &cancel,
+                    )?;
+                    let waveform = creator::audio::waveform(&samples, 1024)?;
                     Ok(Finished::Music {
-                        waveform: audio.waveform,
-                        beats: audio.beats_seconds,
+                        waveform,
+                        beats: Vec::new(),
                         seconds: frames as f64 / 48000.0,
-                        samples: audio.interleaved_stereo,
-                        sample_rate: audio.sample_rate,
+                        samples,
+                        sample_rate: 48000,
                     })
                 },
             );
@@ -1232,9 +1304,9 @@ impl State {
                 let master = store.manifest.artifacts.get(&audio_path).ok_or("The edited soundtrack master is absent; use the system player for this movie")?;
                 store.verify_artifact(master)?;
                 let frames = master.frames.ok_or("Soundtrack has no sample-count receipt")?;
-                let edit = creator::audio::AudioEdit { source_path: store.path(&audio_path)?, expected_source_sha256: Some(master.sha256.clone()), output_sample_rate: 48000, output_frames: frames, fade_in_ms: 0, fade_out_ms: 0, peak_ceiling_dbfs: 0.0, ..Default::default() };
-                let audio = creator::audio::render_edit(&edit, &cancel)?;
-                Ok(Finished::ClipAudio { key, samples: audio.interleaved_stereo, sample_rate: audio.sample_rate })
+                let budget = store.plan.music.as_ref().map_or(512 * 1024 * 1024, |music| music.memory_limit_bytes);
+                let samples = creator::audio::read_wave_master(&store.path(&audio_path)?, &master.sha256, frames, budget, &cancel)?;
+                Ok(Finished::ClipAudio { key, samples, sample_rate: 48000 })
             });
         } else {
             if !use_audio {
@@ -1271,6 +1343,19 @@ impl State {
 
     fn share_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("3. Share approved captures");
+        let shareable_selected = self.run.as_ref().map_or(0, |run| {
+            self.selected_artifacts
+                .iter()
+                .filter_map(|path| run.manifest.artifacts.get(path))
+                .filter(|artifact| share::is_shareable_artifact(artifact))
+                .count()
+        });
+        ui.label(format!(
+            "{shareable_selected} image/GIF/video outputs selected for sharing."
+        ));
+        if shareable_selected < self.selected_artifacts.len() {
+            ui.label("Soundtrack masters and internal receipts stay local and are excluded from sharing.");
+        }
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| { for platform in Platform::ALL { ui.selectable_value(&mut self.platform, platform, platform.name()); } });
             ui.label(self.platform.capability().details);
@@ -1278,9 +1363,9 @@ impl State {
             ui.label("Caption"); ui.add(egui::TextEdit::multiline(&mut self.share_caption).desired_rows(3).desired_width(f32::INFINITY));
             ui.horizontal(|ui| { ui.label("Tags, separated by commas"); ui.text_edit_singleline(&mut self.share_tags); });
             ui.label("Creator and CC credits / links (one per line)"); ui.add(egui::TextEdit::multiline(&mut self.share_credits).desired_rows(2).desired_width(f32::INFINITY));
-            if ui.add_enabled(self.run.is_some() && !self.selected_artifacts.is_empty(), egui::Button::new("Prepare selected approved media…")).clicked() {
+            if ui.add_enabled(shareable_selected > 0, egui::Button::new("Prepare selected approved media…")).clicked() {
                 if let (Some(view), Some(parent)) = (&self.run, rfd::FileDialog::new().set_title("Choose a parent folder for a new share pack").pick_folder()) {
-                    let request = ShareRequest { platform: self.platform, title: self.share_title.clone(), caption: self.share_caption.clone(), tags: self.share_tags.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect(), credits: self.share_credits.lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect(), artifacts: self.selected_artifacts.iter().filter_map(|path| view.manifest.artifacts.get(path)).map(|artifact| { let public_label = artifact.look_id.as_ref().and_then(|id| view.plan.looks.iter().find(|l| &l.id == id)).map(|l| l.public_label()).unwrap_or_else(|| artifact.kind.clone()); ShareArtifact { relative_path: artifact.path.clone(), expected_sha256: artifact.sha256.clone(), approved: artifact.review == Review::Approved, look_label: public_label.clone(), alt_text: public_label } }).collect() };
+                    let request = ShareRequest { platform: self.platform, title: self.share_title.clone(), caption: self.share_caption.clone(), tags: self.share_tags.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect(), credits: self.share_credits.lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect(), artifacts: self.selected_artifacts.iter().filter_map(|path| view.manifest.artifacts.get(path)).filter(|artifact| share::is_shareable_artifact(artifact)).map(|artifact| { let public_label = artifact.look_id.as_ref().and_then(|id| view.plan.looks.iter().find(|l| &l.id == id)).map(|l| l.public_label()).unwrap_or_else(|| artifact.kind.clone()); ShareArtifact { relative_path: artifact.path.clone(), expected_sha256: artifact.sha256.clone(), approved: artifact.review == Review::Approved, look_label: public_label.clone(), alt_text: public_label } }).collect() };
                     let root = view.root.clone(); let destination = parent.join(format!("Share-{}-{}", self.platform.slug(), timestamp()));
                     self.start(ctx, "Verifying approval and preparing the share pack…", move |cancel, _, _| { let store = RunStore::open(&root)?; let receipt = share::export_from_run(&store, &destination, &request, &cancel)?; Ok(Finished::Share { directory: destination, receipt }) });
                 }

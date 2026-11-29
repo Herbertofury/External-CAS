@@ -106,7 +106,7 @@ for the precise output mode selected here.
 | [image-webp](https://github.com/image-rs/image-webp) | Established independent WebP reader and lossless writer. | Its encoder is lossless-only. Do not claim lossy or animated WebP export through this crate. |
 | [zenwebp](https://github.com/imazen/zenwebp) | New pure Rust lossy/lossless/animated WebP codec, explicit resource budgets and cancellation. | Promising challenger for smaller web previews; broad upstream claims require local interoperability, license and quality/performance review before adoption. |
 | [OxiPNG](https://github.com/oxipng/oxipng/blob/master/Cargo.toml) | Lossless PNG optimization reference. | Current 10.2.1 manifest has an unconditional `libdeflater` dependency, a C libdeflate wrapper. Disabling defaults does not establish a pure Rust pipeline. No such dependency is added here. |
-| [Rodio](https://github.com/RustAudio/rodio) / [CPAL](https://github.com/RustAudio/cpal) | Native preview/playback, OS device support and audio streaming. | Main branch is undergoing an engine rewrite. Pin a tested released version for future in-app playback; OS audio interfaces are a separate, disclosed boundary from codec implementation. Offline editing/export does not require an audio device. |
+| [Rodio](https://github.com/RustAudio/rodio) / [CPAL](https://github.com/RustAudio/cpal) | Native preview/playback, OS device support and audio streaming. | Released Rodio 0.23.0 is pinned with playback-only features for Windows edited-PCM audition and movie soundtrack review. Main-branch API claims were not substituted for the published API. Physical-device and hardware A/V latency acceptance remain open; OS audio interfaces are a separate boundary from Rust codec implementation. Offline editing/export needs no audio device. |
 | [ebur128](https://github.com/sdroege/ebur128) | Rust loudness/true-peak implementation, a useful optional loudness-normalization tool. | Current peak guard and gain/fades are not called EBU loudness normalization. Add true-peak/loudness controls with reference-corpus checks when the UI exposes them. |
 | [RustFFT](https://github.com/ejmahler/RustFFT), [bpm-key](https://github.com/RootInit/bpm-key) | FFT primitives; newer pure Rust tempo/key/onset analysis. | Root timeline may use explicit beats; automatic beat estimates must expose uncertainty and permit correction. New tempo detection does not establish stable beat positions on all music. |
 | [muxide](https://github.com/Michael-A-Kuykendall/muxide) | Focused Rust MP4 writer, several delivery codecs, faststart and fragmented MP4 APIs. | Useful challenger; inspect integer timing, priming and memory behavior rather than importing a second writer because it is newer. |
@@ -156,6 +156,18 @@ These short generated fixtures establish container/codec interoperability and
 timing behavior for the selected options. They are not a throughput benchmark
 or evidence of premium fidelity for hair, skin, custom content or occult forms.
 
+The subsequent default-resolution gate also passed: one nonuniform 2160×3840
+frame at QP 14, with a 60/1 fps timeline, encoded to 560,053 bytes and was decoded
+independently. The probe reported Main profile, level 5.2 and BT.709. Encoding
+took 4.796 seconds in this Linux **unoptimized** test build (5.08 seconds for the
+complete test). This demonstrates that the actual default dimensions and
+correct frame-rate level work; it is not a sustained encode-speed benchmark or
+a claim of real-time 4K/60 encoding.
+
+```text
+cargo test -p external-cas-creator --test media independent_default_4k_geometry_level_and_decode --locked -- --ignored --nocapture
+```
+
 The worker retains only current uncompressed frames and codec state; mp4-rust
 buffers roughly one second of encoded samples per track and retains sample-table
 metadata. The caller's finite edited music buffer is explicit. Final MP4 metadata
@@ -182,6 +194,13 @@ state, each request checks file metadata identity, and an optional cancellation
 token is checked between packets. The UI verifies the SHA-256 artifact receipt
 before opening. This is a bounded reviewer for Creator Studio outputs, not a
 general arbitrary-media importer.
+
+The native preview suite passed both integration tests: GIF frame timing,
+backward seeks and changed-file refusal; and MP4 random-access/backward seeks,
+34×18 display cropping, colour reconstruction and display-only reduction to
+17×9. Source-pixel, frame-count and compressed-packet budgets were also checked.
+The full Creator Studio suite and independent media oracle were rerun after
+the decoder was integrated. No external codec is used by the native preview.
 
 Before replacing any selected component, compare the same complete real Sim
 captures: fine hair transparency, dark clothing gradients, patterned fabrics,

@@ -200,9 +200,9 @@ fn media_extension(path: &Path) -> Result<String> {
         .to_ascii_lowercase();
     if !matches!(
         extension.as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "mp4" | "webm" | "wav"
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "mp4" | "webm"
     ) {
-        return Err("Share media must be PNG, JPEG, GIF, WebP, MP4, WebM or WAVE; source projects, private manifests and CC packages cannot enter a media pack".into());
+        return Err("Share media must be PNG, JPEG, GIF, WebP, MP4 or WebM; soundtrack masters, source projects, private manifests and CC packages cannot enter a media pack".into());
     }
     Ok(extension)
 }
@@ -215,7 +215,6 @@ fn signature_matches(extension: &str, bytes: &[u8]) -> bool {
         "webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
         "mp4" => bytes.get(4..8) == Some(b"ftyp"),
         "webm" => bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
-        "wav" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE"),
         _ => false,
     }
 }
@@ -302,6 +301,29 @@ pub fn escape_html(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// Whether an artifact is a current public image/GIF/video output. Approval is
+/// checked separately, so the UI can also show which pending media needs review.
+/// Soundtrack caches, internal receipts and historical copies remain local even
+/// if they have accidentally or deliberately been marked approved.
+pub fn is_shareable_artifact(artifact: &crate::Artifact) -> bool {
+    if artifact.path.starts_with("history/") {
+        return false;
+    }
+    let extension = Path::new(&artifact.path)
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match artifact.kind.as_str() {
+        "still" | "contact_sheet" => matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp"),
+        "standing_gif" | "turntable_gif" | "cinematic_gif" => extension == "gif",
+        "standing" | "turntable" | "cinematic" | "complete_film" => {
+            matches!(extension.as_str(), "mp4" | "webm")
+        }
+        _ => false,
+    }
+}
+
 /// Export while the caller owns the run's single-writer lock. Approval is read
 /// from the current manifest, never granted by a caller-supplied JSON boolean.
 pub fn export_from_run(
@@ -321,8 +343,8 @@ pub fn export_from_run(
                     item.relative_path
                 )
             })?;
-        if artifact.kind.starts_with("history/") || artifact.path.starts_with("history/") {
-            return Err("Archived captures must be restored and reviewed before sharing".into());
+        if !is_shareable_artifact(artifact) {
+            return Err("Only current image/GIF/video outputs may be shared; soundtrack masters, internal receipts and archived captures stay local".into());
         }
         if artifact.review != crate::Review::Approved {
             return Err(format!(
@@ -419,7 +441,7 @@ pub fn export_share_pack(
             alt_text: item.alt_text.clone(),
         });
         if request.platform == Platform::ModTheSims
-            && matches!(extension.as_str(), "mp4" | "webm" | "wav" | "webp")
+            && matches!(extension.as_str(), "mp4" | "webm" | "webp")
         {
             notices.push(format!("Item {}: the documented MTS image/archive upload types do not list .{extension}; choose a supported image or externally hosted video link in the upload workflow.", index + 1));
         }
@@ -573,18 +595,15 @@ mod tests {
         assert!(Platform::parse("../../project").is_err());
     }
 
-    #[test]
-    fn run_export_requires_current_manifest_approval_not_caller_claims() {
+    fn run_store(directory: &Path) -> crate::RunStore {
         use crate::{
             CapturePlan, CaptureSettings, CaptureSource, DraftIdentity, RunStore, SCHEMA_VERSION,
         };
-        let directory = tempfile::tempdir().unwrap();
-        let hash = fixture(directory.path());
         let plan = CapturePlan {
             schema: SCHEMA_VERSION,
             source: CaptureSource {
-                project: directory.path().join("source"),
-                game_root: directory.path().join("game"),
+                project: directory.join("source"),
+                game_root: directory.join("game"),
                 roots: Vec::new(),
                 diagnostic_packages: Vec::new(),
                 draft: DraftIdentity {
@@ -597,7 +616,89 @@ mod tests {
             inventory: Vec::new(),
             looks: Vec::new(),
         };
-        let mut store = RunStore::create(&directory.path().join("capture"), plan).unwrap();
+        RunStore::create(&directory.join("capture"), plan).unwrap()
+    }
+
+    #[test]
+    fn approved_soundtrack_and_internal_receipt_still_cannot_enter_share_pack() {
+        let directory = tempfile::tempdir().unwrap();
+        fixture(directory.path());
+        let mut store = run_store(directory.path());
+        let mut wave = store.stage("audio/soundtrack.wav").unwrap();
+        {
+            let mut writer = hound::WavWriter::new(
+                wave.file(),
+                hound::WavSpec {
+                    channels: 2,
+                    sample_rate: 48000,
+                    bits_per_sample: 32,
+                    sample_format: hound::SampleFormat::Float,
+                },
+            )
+            .unwrap();
+            for _ in 0..32 {
+                writer.write_sample(0.25f32).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        store
+            .commit(wave, None, "music_master", None, Some(16))
+            .unwrap();
+        // An internal kind must also be rejected if it has a valid public image
+        // extension and signature: filtering only extensions is insufficient.
+        let mut internal = store.stage("audio/internal.png").unwrap();
+        internal
+            .file()
+            .write_all(&fs::read(directory.path().join("private-name/front.png")).unwrap())
+            .unwrap();
+        store
+            .commit(internal, None, "music_edit_receipt", None, None)
+            .unwrap();
+        let paths = vec![
+            "audio/soundtrack.wav".to_string(),
+            "audio/internal.png".to_string(),
+        ];
+        store
+            .review(&paths, crate::Review::Approved, "auditioned locally")
+            .unwrap();
+        for (index, path) in paths.iter().enumerate() {
+            let artifact = &store.manifest.artifacts[path];
+            assert_eq!(artifact.review, crate::Review::Approved);
+            assert!(!is_shareable_artifact(artifact));
+            let selection = ShareRequest {
+                artifacts: vec![ShareArtifact {
+                    relative_path: path.clone(),
+                    expected_sha256: artifact.sha256.clone(),
+                    approved: true,
+                    look_label: "private soundtrack cache".into(),
+                    alt_text: String::new(),
+                }],
+                ..request(String::new())
+            };
+            let output = directory.path().join(format!("private-share-{index}"));
+            assert!(
+                export_from_run(&store, &output, &selection, &AtomicBool::new(false))
+                    .unwrap_err()
+                    .contains("soundtrack masters")
+            );
+            assert!(!output.exists());
+            store.verify_artifact(artifact).unwrap();
+            if index == 0 {
+                let direct = directory.path().join("direct-wave-pack");
+                assert!(
+                    export_share_pack(store.root(), &direct, &selection, &AtomicBool::new(false))
+                        .is_err()
+                );
+                assert!(!direct.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn run_export_requires_current_manifest_approval_not_caller_claims() {
+        let directory = tempfile::tempdir().unwrap();
+        let hash = fixture(directory.path());
+        let mut store = run_store(directory.path());
         let mut staged = store.stage("private-name/front.png").unwrap();
         staged
             .file()

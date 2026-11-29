@@ -127,11 +127,15 @@ impl RunStore {
     /// UI-owned snapshots move with their enclosing capture bundle. Explicit
     /// external project/game/CC paths keep their original meaning.
     pub fn source_project(&self) -> Result<PathBuf> {
-        let source=&self.plan.source.project;
-        if source.is_absolute() {return Ok(source.clone());}
-        if source!=Path::new("../source-project") {return Err("Unrecognized portable capture source reference".into());}
-        let parent=self.root.parent().ok_or("Capture bundle has no parent")?;
-        let path=parent.join("source-project");
+        let source = &self.plan.source.project;
+        if source.is_absolute() {
+            return Ok(source.clone());
+        }
+        if source != Path::new("../source-project") {
+            return Err("Unrecognized portable capture source reference".into());
+        }
+        let parent = self.root.parent().ok_or("Capture bundle has no parent")?;
+        let path = parent.join("source-project");
         reject_symlink_components(&path)?;
         Ok(path)
     }
@@ -301,8 +305,12 @@ impl RunStore {
                 .artifacts
                 .get(path)
                 .ok_or_else(|| format!("Unknown artifact: {path}"))?;
-            if artifact.kind == "master_index" || artifact.kind.starts_with("history/") {
-                return Err("Regenerate current media outputs; create a new capture run to change lossless masters or source settings".into());
+            if matches!(
+                artifact.kind.as_str(),
+                "master_index" | "music_master" | "music_edit_receipt"
+            ) || artifact.kind.starts_with("history/")
+            {
+                return Err("Regenerate current image, GIF or video outputs; create a new capture run to change masters, soundtrack or source settings".into());
             }
             self.verify_artifact(artifact)?;
         }

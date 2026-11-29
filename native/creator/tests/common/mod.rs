@@ -2,7 +2,7 @@
 //! structural fixtures, never proprietary game resources or real Sim evidence.
 #![allow(dead_code)]
 use external_cas_creator::{
-    CapturePlan, CaptureSettings, CaptureSource, Dimensions, DraftIdentity, FrameRate,
+    CapturePlan, CaptureSettings, CaptureSource, Dimensions, DraftIdentity, FrameRate, MusicChoice,
 };
 use external_cas_tray::{ProjectDraft, TrayProject, create_project, scan_library};
 use std::{fs, path::PathBuf};
@@ -37,6 +37,13 @@ impl Fixture {
         }
     }
     pub fn plan(&self, settings: CaptureSettings) -> CapturePlan {
+        self.plan_with_music(settings, None)
+    }
+    pub fn plan_with_music(
+        &self,
+        settings: CaptureSettings,
+        music: Option<MusicChoice>,
+    ) -> CapturePlan {
         CapturePlan::from_draft(
             CaptureSource {
                 project: self.project.directory.clone(),
@@ -48,7 +55,7 @@ impl Fixture {
             &self.draft,
             &[],
             settings,
-            None,
+            music,
         )
         .unwrap()
     }

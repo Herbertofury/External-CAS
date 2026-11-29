@@ -236,6 +236,13 @@ pub struct MusicChoice {
     pub path: PathBuf,
     pub sha256: String,
     pub trim_start_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_end_ms: Option<u64>,
+    #[serde(
+        default = "default_music_memory",
+        skip_serializing_if = "is_default_music_memory"
+    )]
+    pub memory_limit_bytes: u64,
     pub gain_db: f32,
     pub fade_in_ms: u64,
     pub fade_out_ms: u64,
@@ -245,10 +252,25 @@ pub struct MusicChoice {
     pub license: String,
     pub source_url: String,
 }
+fn default_music_memory() -> u64 {
+    512 * 1024 * 1024
+}
+fn is_default_music_memory(value: &u64) -> bool {
+    *value == default_music_memory()
+}
 impl MusicChoice {
     pub fn verify(&self) -> Result<()> {
-        if !self.gain_db.is_finite() {
-            return Err("Music gain must be finite".into());
+        if !self.gain_db.is_finite() || !(-96.0..=36.0).contains(&self.gain_db) {
+            return Err("Music gain must be finite and between -96 and +36 dB".into());
+        }
+        if self
+            .trim_end_ms
+            .is_some_and(|end| end <= self.trim_start_ms)
+        {
+            return Err("Music trim end must follow trim start".into());
+        }
+        if self.memory_limit_bytes == 0 {
+            return Err("Music memory budget must be positive".into());
         }
         if hash_file(&self.path)? != self.sha256 {
             return Err("Selected music changed since the capture plan was made".into());

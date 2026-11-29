@@ -43,7 +43,7 @@ Cargo.lock and independent decode results decide this checkpoint's adoption.
 | Stills and motion | Seven PNG angles/cutouts; standing/orbit GIF and H.264/AAC MP4; cinematic cuts; combined per-Sim film; contact sheet; lossless PNG frames | Streaming format tests and independent FFmpeg decode oracle; real-Sim visual quality/Windows throughput not measured |
 | Music | Local decode, trim, resample, loop, fade, sample-peak guard, waveform/onset suggestions, float WAVE masters and exact-duration AAC | Generated audio/readback tests; onset suggestions are not a qualified automatic beat grid |
 | Recovery | Single-writer run, source/settings pins, verified resume, pending-write journal, per-frame receipts, selected regeneration and dependent-output invalidation | Interrupted publication/archive, corruption, cancellation and stale-review regression tests |
-| Native controls | Shared-service GUI/CLI; Sim selection, settings, music, progress, review/reject/regenerate and share preparation | Native source type-check; real interaction/Windows/UI acceptance still separate |
+| Native controls | Shared-service GUI/CLI; Sim selection, settings, music, progress, native GIF/MP4 playback, review/reject/regenerate and share preparation | Actual offscreen app UI/layer/keyboard checks; populated Windows UI and physical audio-device acceptance still separate |
 | Sharing | Approved byte-verified public media packs, captions, tags, credits, upload/compose URLs for the five requested sites | Local fixtures; authenticated automatic upload and remote post readback remain unimplemented |
 
 The software encoding/processing path is Rust. The existing native graphics and
@@ -66,7 +66,8 @@ additional work. They are not implied by the implemented automatic capture set.
 - [ ] Test actual installed Sims: all stored outfits across categories/slots, multiple occult forms and hybrid/unknown/missing form cases; compare exact native identity and whole-Sim appearance to installed game/reference. Include different ages/species/body shapes and CC/accessories. Do not touch reserved Apex sessions.
 - [ ] Qualify deterministic standing, orbit and cinematic master render; full silhouette throughout, no seam duplicate, no clipped outfits, independent frame/decode checks; transparent PNG/alpha and color/lighting tests.
 - [ ] Benchmark real clips on Windows GPU/CPU, compare candidate implementations at matched dimensions/fps/bit depth/palette/quality and independently decode; measure end-to-end throughput, p95 UI response, VRAM/RAM, bytes, flicker, PSNR/SSIM or perceptual scores, A/V drift, startup and interruption recovery. No quality downgrade disguised as speed.
-- [ ] Implement and exercise native review gallery, timeline, music selection/beat sync, combined montage, retries/cancellation, selective regeneration, crash/restart, relocation, manifest and CC rights.
+- [x] Implement shared gallery/playback, music editing, automatic combined films, cancellation/resume, selective media regeneration, crash recovery and portable source snapshots; exercise source-independent workflow tests and actual offscreen empty-state UI.
+- [ ] Qualify populated real-Sim review and Windows audio playback; complete editable multitrack timelines, beat-aligned editing, custom shot/light/pose controls and reviewed downloadable Tray/CC packaging.
 - [ ] Verify platform presets with real approved accounts and documented upload/readback where authorized; fallback assistant export for unsupported targets. Do not claim upload from link opening. No automatic publication tests with private Sims.
 - [ ] Record actual Windows/native/game evidence separately, license/provenance and portable package, release audit and live Wiki parity before accepted release.
 
@@ -83,6 +84,10 @@ compiler in its isolated execution environment, and implemented the services
 rather than leaving a research-only checkpoint. The source-independent suite,
 independent media decoder test and offscreen software-driver probe have been
 exercised; exact final counts/CI lineage belong in the checkpoint receipt.
+
+The live [Creator Studio Wiki](https://github.com/Herbertofury/External-CAS/wiki/Creator-Studio)
+now records implementation, commands, research and open gates. Its Home,
+navigation and Development Status links were published and read back on this pass.
 
 No original Sims, game packages, creator CC, account credentials, private source
 receipts or generated private captures belong in the public repository. The

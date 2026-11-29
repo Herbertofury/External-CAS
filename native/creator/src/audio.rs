@@ -629,6 +629,74 @@ fn onset_suggestions(samples: &[f32], rate: u32) -> Vec<f64> {
         .collect()
 }
 
+/// Read the already edited soundtrack without applying any editing, padding or
+/// resampling. One exact-sized PCM allocation is charged to the caller's budget.
+/// The file must remain identical to its receipt before and after the read.
+pub fn read_wave_master(
+    path: &Path,
+    expected_sha256: &str,
+    expected_frames: u64,
+    memory_limit_bytes: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<f32>> {
+    check_cancel(cancel)?;
+    if expected_frames == 0 {
+        return Err("Soundtrack receipt must specify a positive sample count".into());
+    }
+    let bytes = expected_frames
+        .checked_mul(8)
+        .ok_or("Soundtrack size overflows")?;
+    if bytes > memory_limit_bytes {
+        return Err(format!(
+            "Soundtrack requires {bytes} bytes of PCM, exceeding the explicit {memory_limit_bytes} byte music budget"
+        ));
+    }
+    if digest(path, cancel)? != expected_sha256 {
+        return Err("Soundtrack changed since its capture receipt".into());
+    }
+    let mut reader =
+        hound::WavReader::open(path).map_err(|e| format!("Cannot read soundtrack master: {e}"))?;
+    let spec = reader.spec();
+    if spec.channels != 2
+        || spec.sample_rate != 48_000
+        || spec.sample_format != hound::SampleFormat::Float
+        || spec.bits_per_sample != 32
+        || u64::from(reader.duration()) != expected_frames
+    {
+        return Err("Soundtrack master must be stereo 48 kHz float32 PCM with the exact recorded sample count".into());
+    }
+    let count = usize::try_from(
+        expected_frames
+            .checked_mul(2)
+            .ok_or("Soundtrack sample count overflows")?,
+    )
+    .map_err(|_| "Soundtrack exceeds this host's address space")?;
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(count)
+        .map_err(|e| format!("Cannot reserve soundtrack memory: {e}"))?;
+    for sample in reader.samples::<f32>() {
+        if samples.len() % 8192 == 0 {
+            check_cancel(cancel)?;
+        }
+        if samples.len() == count {
+            return Err("Soundtrack contains more samples than its receipt".into());
+        }
+        let sample = sample.map_err(|e| format!("Soundtrack PCM read failed: {e}"))?;
+        if !sample.is_finite() || sample.abs() > 1.0 {
+            return Err("Soundtrack contains invalid or clipped PCM".into());
+        }
+        samples.push(sample);
+    }
+    if samples.len() != count {
+        return Err("Soundtrack ended before its recorded sample count".into());
+    }
+    if digest(path, cancel)? != expected_sha256 {
+        return Err("Soundtrack changed while it was read".into());
+    }
+    Ok(samples)
+}
+
 /// Write an independent 32-bit float WAVE master, preserving all processed
 /// samples. Refuses overwrite; only a finalized, synced file is published.
 pub fn write_wave(path: &Path, audio: &RenderedAudio, cancel: &AtomicBool) -> Result<()> {
@@ -739,6 +807,32 @@ mod tests {
             audio.interleaved_stereo
         );
         assert!(write_wave(&output, &audio, &cancel).is_err());
+        let hash = digest(&output, &cancel).unwrap();
+        let bytes = audio.interleaved_stereo.len() as u64 * 4;
+        assert_eq!(
+            read_wave_master(&output, &hash, 24000, bytes, &cancel).unwrap(),
+            audio.interleaved_stereo
+        );
+        assert!(
+            read_wave_master(&output, &hash, 24000, bytes - 1, &cancel)
+                .unwrap_err()
+                .contains("budget")
+        );
+        assert!(
+            read_wave_master(&output, &hash, 23999, bytes, &cancel)
+                .unwrap_err()
+                .contains("exact recorded sample count")
+        );
+        assert!(
+            read_wave_master(&output, &"0".repeat(64), 24000, bytes, &cancel)
+                .unwrap_err()
+                .contains("changed")
+        );
+        assert!(
+            read_wave_master(&output, &hash, 24000, bytes, &AtomicBool::new(true))
+                .unwrap_err()
+                .contains("canceled")
+        );
     }
     #[test]
     fn source_changes_cancellation_and_budget_are_errors() {

@@ -40,7 +40,10 @@ are not a claimed musicological beat tracker. Track title, artist, source URL,
 license text and attribution are creator-authored fields, independent of the
 private local path. Metadata or a download URL never decides reuse permission.
 
-The default working-memory policy is 512 MiB, configurable in `AudioEdit`.
+The default working-memory policy is 512 MiB, configurable in `AudioEdit`,
+the native music controls, and the CLI's `--music-memory-mib` option. The native
+optional trim end and CLI `--music-end-ms` select the same explicit source
+interval recorded in `MusicChoice` and the capture plan.
 Oversize selected audio, output or resampling buffers produce a clear error
 with a request to trim the interval or raise that budget. No source, output,
 waveform coverage or duration is silently capped. Long source files can use an
@@ -81,6 +84,9 @@ machine-readable `share.json`. The JSON records `prepared_not_published`.
 Private relative lookup paths, source-package paths, native Sim/project
 receipts, account IDs and credentials are not in the public manifest. Source
 projects, CC packages and other arbitrary files cannot enter a media pack.
+The shared service admits only current image/GIF/video artifacts. Edited WAVE
+soundtrack masters and internal receipts remain local even if marked approved;
+the native review list can still audition WAVE without selecting it for sharing.
 The selected title, caption, tags, credits, look labels and alt text are
 explicitly public fields and remain reviewable by the creator.
 
@@ -140,7 +146,7 @@ The native `Creator Studio` window connects the same capture/review/share
 services as the CLI. Its source implementation selects Sims, includes every
 stored outfit/form, exposes master and GIF dimensions, exact frame rates,
 durations, motion/animation choices and lossless-frame retention. Music
-selection exposes trim start, loop, gain, fades and credits, with a bounded
+selection exposes trim start/end, memory budget, loop, gain, fades and credits, with a bounded
 edited-waveform preview and native Windows playback of the edited PCM. The explicit current-renderer preview option keeps
 unresolved appearance gates visible.
 
@@ -164,6 +170,10 @@ are retained, so scrubbing cannot build an unbounded work queue. Closing or
 minimizing Creator Studio pauses playback. Source snapshots use a relative
 `../source-project` path so the outer capture bundle can be moved. Private review
 notes and native Sim IDs are excluded from automatically generated public labels.
+Opening a run restores its saved music edit. Review-only revisions preserve any
+new-capture settings currently being edited. Soundtrack masters are regenerated
+by making a new capture from the music controls; selective regeneration applies
+to images and motion outputs, not private edit receipts or soundtrack caches.
 
 Sharing checks approval against the locked run manifest, not an `approved`
 boolean in imported request JSON. The native interface prepares a new selected
