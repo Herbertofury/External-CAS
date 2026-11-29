@@ -104,6 +104,16 @@ The CLI fixture checks take the actual executable path through
 `EXTERNAL_CAS_CLI`. The UI diagnostic can retain its PNG and JSON receipt through
 `EXTERNAL_CAS_UI_PROOF`.
 
+The first hosted Windows implementation run compiled the application and reached
+the tests, then exposed a capture-path failure: Windows canonical paths contain
+an extended-length drive prefix before a separate root separator. The component
+guard inspected that incomplete prefix as a filesystem path. The repair waits
+for the complete root, reports the path on inspection errors and matches the
+existing project policy for Windows reparse points/junctions. Windows-only
+regressions cover ordinary/verbatim roots and junction refusal before any capture
+writes. The failed run is retained as evidence; the repaired revision requires
+its own successful Windows check.
+
 ## Remaining work and acceptance
 
 The automatic capture/media pipeline, native review/music controls, recovery

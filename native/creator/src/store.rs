@@ -161,7 +161,7 @@ impl RunStore {
         let metadata =
             fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", artifact.path))?;
         if !metadata.is_file()
-            || metadata.file_type().is_symlink()
+            || is_linked(&metadata)
             || metadata.len() != artifact.bytes
             || hash_file(&path)? != artifact.sha256
         {
@@ -545,19 +545,43 @@ pub fn reject_symlink_components(path: &Path) -> Result<()> {
     let mut checked = PathBuf::new();
     for component in path.components() {
         checked.push(component.as_os_str());
+        // A Windows Prefix is not a complete filesystem root. In particular,
+        // querying metadata for the intermediate verbatim prefix `\\?\C:`
+        // fails with ERROR_INVALID_FUNCTION; inspect it after RootDir instead.
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
         match fs::symlink_metadata(&checked) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(meta) if is_linked(&meta) => {
                 return Err(format!(
-                    "Symbolic links are not capture destinations: {}",
+                    "Symbolic links and reparse points are not capture destinations: {}",
                     checked.display()
                 ));
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                return Err(format!(
+                    "Cannot inspect capture path {}: {e}",
+                    checked.display()
+                ));
+            }
         }
     }
     Ok(())
+}
+
+pub(crate) fn is_linked(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT includes junctions as well as symlinks.
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
 }
 fn create_safe_directories(root: &Path, path: &Path) -> Result<()> {
     let relative = path
@@ -570,7 +594,7 @@ fn create_safe_directories(root: &Path, path: &Path) -> Result<()> {
         }
         next.push(component.as_os_str());
         match fs::symlink_metadata(&next) {
-            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            Ok(meta) if meta.is_dir() && !is_linked(&meta) => {}
             Ok(_) => return Err("Capture parent is not a regular directory".into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 fs::create_dir(&next).map_err(|e| e.to_string())?
@@ -620,6 +644,38 @@ mod tests {
         assert!(acquire_lock(root.path()).is_err());
         drop(a);
         assert!(acquire_lock(root.path()).is_ok());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_and_verbatim_roots_are_not_queried_as_partial_prefixes() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical = root.path().canonicalize().unwrap();
+        reject_symlink_components(root.path()).unwrap();
+        reject_symlink_components(&canonical).unwrap();
+        let output = safe_join(&canonical, "new/capture.json").unwrap();
+        assert!(output.starts_with(&canonical));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_junction_parent_is_refused_before_capture_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let junction = root.path().join("junction");
+        let result = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(other.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(reject_symlink_components(&junction.join("capture")).is_err());
+        assert!(safe_join(root.path(), "junction/capture.json").is_err());
+        assert!(fs::read_dir(other.path()).unwrap().next().is_none());
+        fs::remove_dir(&junction).unwrap();
     }
     #[test]
     fn file_hash_is_independent_of_chunking() {

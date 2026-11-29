@@ -178,7 +178,7 @@ fn safe_source(root: &Path, relative: &str) -> Result<std::path::PathBuf> {
         path.push(name);
         let metadata = fs::symlink_metadata(&path)
             .map_err(|e| format!("Cannot inspect selected share media: {e}"))?;
-        if metadata.file_type().is_symlink() {
+        if crate::store::is_linked(&metadata) {
             return Err("Share media paths cannot cross symbolic links".into());
         }
     }
