@@ -208,3 +208,118 @@ metal accessories, every turntable angle, motion loops, colour charts and music
 transients. Measure output bytes, perceptual artifacts, exact duration, peak
 working memory, cancellation latency and total encode time. Keep source workload
 identities and settings; changing dimensions or dropping frames is not a speedup.
+
+## Authenticated publication implementation — 2026-11-28
+
+`native/creator/src/publish.rs` now implements service requests, in addition to
+the public share packs. These are explicit Publish actions for an existing
+authorized user token, not account-connection automation. No real account was
+connected and no remote upload or post was performed during development.
+
+| Service | Implemented protocol | Deliberate boundary |
+| --- | --- | --- |
+| Tumblr | OAuth2 bearer; authenticated blog membership check; NPF multipart `json` plus named image/GIF/video parts; create post; retain remote post ID | At most 30 image/GIF blocks and one uploaded video. The service can transcode media and delay video visibility. |
+| X | OAuth2 user identity check; simple still-image upload; dedicated initialize/append/finalize endpoints for GIF/video; processing status; accessibility metadata; post creation | Up to four stills or one GIF/video. Explicit supported size/duration/dimension bounds; no silent reduction. |
+| CurseForge | Author token header; multipart metadata and separately reviewed household ZIP to an explicit existing project | File acceptance is `Uploaded`, subject to moderation. This does not create a project or publish its image gallery. |
+| LoversLab / Mod The Sims | Reviewed files and supported site handoff | No verified supported public upload API was established; neither service is described as automatically posted. |
+
+### Current primary API contracts
+
+Tumblr's [API reference](https://github.com/tumblr/docs/blob/master/api.md)
+documents OAuth2 bearer tokens and the `basic` / `write` scopes. Its
+`/v2/user/info` blog list describes blogs the authenticated user may post to;
+the client checks the exact configured short name. NPF creation uses
+`POST /v2/blog/{blog}/posts`, a JSON form part and media identifiers matching
+the uploaded form parts. The successful response supplies `/response/id`.
+The [NPF specification](https://github.com/tumblr/docs/blob/master/npf-spec.md)
+sets block shapes, 4096-character text blocks and native-video count.
+[Image/GIF guidance](https://help.tumblr.com/knowledge-base/image-gif-troubleshooting/)
+and [video guidance](https://help.tumblr.com/knowledge-base/posting-video/)
+inform explicit file limits and conversion notices. The implementation splits
+long text paragraphs into valid NPF blocks without dropping their text.
+
+X's current [chunked-upload guide](https://docs.x.com/x-api/media/quickstart/media-upload-chunked)
+explicitly replaces the old `command=INIT/APPEND/FINALIZE` POST protocol with
+`/2/media/upload/initialize`, `/{id}/append`, and `/{id}/finalize`.
+The client sends 4 MiB segments, maintains acknowledged offsets, and checks
+processing before attaching IDs to a post. The current
+[metadata reference](https://docs.x.com/x-api/media/create-media-metadata)
+uses `id` and a nested `metadata` object; stale examples with top-level
+`media_id`/`alt_text` are not copied. Media IDs are retained exactly and allow
+bounded URL-unreserved identifiers separately from numeric user/post IDs:
+the [status reference](https://docs.x.com/x-api/media/get-media-upload-status)
+shows a prefixed identifier while the guide uses numeric IDs.
+Required token scopes are `users.read`, `tweet.read`, `tweet.write` and
+`media.write`; account entitlements remain authoritative. See
+[create post](https://docs.x.com/x-api/posts/create-post) and
+[media limits](https://docs.x.com/x-api/media/quickstart/best-practices).
+
+The [CurseForge author Upload API](https://support.curseforge.com/support/solutions/articles/9000197321)
+documents the `X-Api-Token` header and `/api/projects/{projectId}/upload-file`
+with `metadata` and `file` parts. This is distinct from the discovery API.
+The selected fixed host is `www.curseforge.com`. On 2026-11-28 (29 November UTC), anonymous
+GET-only checks with redirects disabled reached the author API directly at
+`https://www.curseforge.com/api/game/versions` and
+`https://www.curseforge.com/api/game/sims4/versions`: both returned JSON HTTP
+401 requiring `X-Api-Token`, with no redirect. The equivalent Sims 4 subdomain
+also returned that direct author-API response. These reads verify host routing,
+not authenticated upload acceptance. The publisher refuses redirects.
+
+### Review, uncertainty, credentials and bounds
+
+Preflight verifies every packed media hash against a current `Approved` run
+artifact accepted by the shared public-media predicate. CurseForge also
+requires a separate current approval and full source/ZIP verification for the
+explicit download attachment. A completed public share receipt alone cannot
+grant approval. Upload reads use private temporary file snapshots checked
+before the first upload; replacing a public pack file during HTTP cannot change
+the bytes sent. The pack and original captures are never modified.
+
+The preview fingerprint binds the exact public share receipt bytes, selected
+content, attached download receipt and destination. It deliberately does not
+change when an identical current approved artifact moves within the private
+run. Journals remain under the private run's `publish/` directory, outside
+the public pack. A durable intent precedes each mutating request. Confirmed
+remote IDs and chunk progress are recorded. Interrupted, timed-out or malformed
+mutation responses become `Uncertain`; another invocation cannot resend that
+operation. Confirmed completed operations return their stored outcome without
+HTTP. Explicitly resuming a known incomplete X operation reuses acknowledged
+uploads before their expiry. Processing polling is finite and cancellable.
+
+`complete` distinguishes confirmed Tumblr/X post creation or CurseForge file
+acceptance from merely uploaded X media. An `Uploaded` state alone never means
+that the requested public post exists. HTTP errors expose status and a local
+explanation; raw server bodies are not copied into logs or journals.
+
+Profiles contain only target identifiers and the service-specific
+`EXTERNAL_CAS_TUMBLR_TOKEN`, `EXTERNAL_CAS_X_TOKEN` or
+`EXTERNAL_CAS_CURSEFORGE_TOKEN` environment-variable name. Profile files cannot
+request arbitrary unrelated environment secrets. Credentials have redacted
+debug output, are not serializable and are erased on drop. A token must belong
+to the configured X account or a Tumblr account authorized for the target blog.
+
+All request construction, multipart streaming, hashing, journaling and protocol
+logic is Rust. Windows HTTPS uses `windows-sys` 0.61.2 and the operating system's
+WinHTTP/TLS 1.2/1.3 stack, certificate verification and proxy settings. This OS
+boundary is explicit: it is not a claim that the Windows TLS implementation is
+Rust. Redirects, automatic Windows authentication and cookies are disabled.
+There is no external uploader process, browser runtime or bundled C TLS crate.
+Other hosts can preview and test protocols with the memory transport; this
+Windows product does not pretend to have a non-Windows network backend.
+
+Requests cap responses at 1 MiB, individual files at 2 GB and the selected pack
+at 2.5 GB. The service-specific preflight bounds can be stricter. File snapshots
+and HTTP I/O stream through fixed buffers; whole videos are not loaded into
+RAM. Each OS blocking call has a finite timeout, total requests have a
+15-minute deadline, publication has a one-hour deadline, and X processing
+has at most 60 polls per explicit attempt. Cancellation is checked between
+hashing/upload chunks and polling waits. These bounds preserve the masters;
+files outside a supported profile produce an explicit error.
+
+`native/creator/tests/publish.rs` uses an in-memory scripted transport only.
+It exercises real packet construction, exact GIF segment bytes, account
+checks, approval revocation, changed hashes/fingerprints, upload snapshots,
+cancel/resume, process interruption and ambiguous-create refusal, remote-ID
+validation, secret redaction, and separately approved/archivally verified
+CurseForge files. These fixtures establish client behavior, not live provider
+acceptance, application entitlement, account permissions or public visibility.

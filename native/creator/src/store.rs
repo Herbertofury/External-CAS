@@ -14,6 +14,18 @@ const MANIFEST: &str = "creator-run.json";
 const PLAN: &str = "capture-plan.json";
 const PENDING: &str = "creator-pending.json";
 
+fn affects_capture_completion(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "household_tray_archive"
+            | "household_tray_receipt"
+            | "delivery_still"
+            | "delivery_gif"
+            | "delivery_video"
+            | "delivery_receipt"
+    )
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 enum PendingWrite {
@@ -247,7 +259,9 @@ impl RunStore {
         self.manifest
             .artifacts
             .insert(artifact.path.clone(), artifact.clone());
-        self.manifest.complete = false;
+        if affects_capture_completion(kind) {
+            self.manifest.complete = false;
+        }
         self.save()?;
         fs::remove_file(self.root.join(PENDING)).map_err(|e| e.to_string())?;
         Ok(artifact)
@@ -307,10 +321,18 @@ impl RunStore {
                 .ok_or_else(|| format!("Unknown artifact: {path}"))?;
             if matches!(
                 artifact.kind.as_str(),
-                "master_index" | "music_master" | "music_edit_receipt"
+                "master_index"
+                    | "music_master"
+                    | "music_edit_receipt"
+                    | "household_tray_archive"
+                    | "household_tray_receipt"
+                    | "delivery_still"
+                    | "delivery_gif"
+                    | "delivery_video"
+                    | "delivery_receipt"
             ) || artifact.kind.starts_with("history/")
             {
-                return Err("Regenerate current image, GIF or video outputs; create a new capture run to change masters, soundtrack or source settings".into());
+                return Err("Regenerate original image, GIF or video outputs. Prepare platform versions again for changed originals; create a new capture run to change masters, soundtrack, household download or source settings".into());
             }
             self.verify_artifact(artifact)?;
         }
@@ -334,6 +356,37 @@ impl RunStore {
                             self.verify_artifact(old)?;
                             expanded.insert(dependent);
                         }
+                    }
+                }
+            }
+        }
+        // Platform versions depend on their exact parent bytes. Archive them
+        // with a regenerated original (including dependent films/contact sheets)
+        // so an old approval cannot outlive the source it represented. Traverse
+        // the graph too: a creator may derive one platform version from another.
+        let mut by_parent = std::collections::BTreeMap::<&str, Vec<&Artifact>>::new();
+        for artifact in self.manifest.artifacts.values() {
+            if !artifact.kind.starts_with("delivery_") {
+                continue;
+            }
+            let mut components = artifact.path.split('/');
+            if components.next() == Some("delivery") && components.next().is_some() {
+                if let Some(parent_hash) = components.next() {
+                    by_parent.entry(parent_hash).or_default().push(artifact);
+                }
+            }
+        }
+        let mut queue = expanded
+            .iter()
+            .cloned()
+            .collect::<std::collections::VecDeque<_>>();
+        while let Some(parent) = queue.pop_front() {
+            let hash = self.manifest.artifacts[&parent].sha256.clone();
+            if let Some(dependents) = by_parent.get(hash.as_str()) {
+                for artifact in dependents {
+                    if expanded.insert(artifact.path.clone()) {
+                        self.verify_artifact(artifact)?;
+                        queue.push_back(artifact.path.clone());
                     }
                 }
             }
@@ -398,6 +451,8 @@ impl RunStore {
         };
         if self.path(&artifact.path)?.exists() {
             self.verify_artifact(&artifact)?;
+            let invalidates_capture =
+                previous.is_some() || affects_capture_completion(&artifact.kind);
             if let Some(previous) = previous {
                 if self.path(&previous)?.exists() {
                     return Err("Interrupted regeneration has both outputs; inspect the preserved transaction".into());
@@ -407,7 +462,9 @@ impl RunStore {
             self.manifest
                 .artifacts
                 .insert(artifact.path.clone(), artifact);
-            self.manifest.complete = false;
+            if invalidates_capture {
+                self.manifest.complete = false;
+            }
             self.save()?;
         }
         // No final output means publication did not happen; the previous receipt

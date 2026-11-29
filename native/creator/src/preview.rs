@@ -384,6 +384,25 @@ impl PreviewReader {
     pub fn info(&self) -> &PreviewInfo {
         &self.info
     }
+    /// Exact container time, without a floating-point seek or frame-rate guess.
+    /// The tuple is (start ticks, duration ticks, ticks per second).
+    pub fn frame_timing(&self, index: u32) -> Result<(u64, u32, u32)> {
+        let stamp = self
+            .stamps
+            .get(index as usize)
+            .ok_or("Media frame index is out of range")?;
+        Ok((stamp.start, stamp.duration, self.timescale))
+    }
+    pub fn video_color_range(&self) -> Option<crate::media::ColorRange> {
+        match &self.source {
+            Source::Mp4(source) => Some(if source.full_range {
+                crate::media::ColorRange::Full
+            } else {
+                crate::media::ColorRange::Limited
+            }),
+            Source::Gif(_) => None,
+        }
+    }
     fn verify_identity(&self) -> Result<()> {
         let metadata = std::fs::symlink_metadata(&self.path).map_err(err)?;
         if metadata.file_type().is_symlink() || !self.identity.matches(&metadata) {
@@ -411,6 +430,20 @@ impl PreviewReader {
             .partition_point(|stamp| stamp.start <= ticks)
             .saturating_sub(1)
             .min(self.stamps.len() - 1) as u32;
+        self.frame_by_index_with_cancel(target, cancel)
+    }
+    /// Export every frame exactly once by its native index. Review-time seeks
+    /// retain their existing behavior and share this same decoder path.
+    pub fn frame_by_index_with_cancel(
+        &mut self,
+        target: u32,
+        cancel: &AtomicBool,
+    ) -> Result<PreviewFrame> {
+        canceled(cancel)?;
+        self.verify_identity()?;
+        if target >= self.info.frame_count {
+            return Err("Media frame index is out of range".into());
+        }
         if let Some(cached) = &self.cached {
             if cached.frame_index == target {
                 return Ok(cached.clone());

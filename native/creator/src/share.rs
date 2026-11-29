@@ -66,19 +66,19 @@ impl Platform {
                 "https://www.tumblr.com/new/photo",
                 "documented_authenticated_posting",
                 "https://github.com/tumblr/docs/blob/master/api.md",
-                "Tumblr documents OAuth-authenticated NPF media posting. This build prepares files and an upload handoff; account connection and remote posting are not implemented.",
+                "Native Tumblr NPF media posting is implemented with an explicit token-reference profile, a reviewed pack fingerprint and a separate Publish action. Account authorization must already exist. Live account acceptance remains separate from local protocol tests.",
             ),
             Self::X => (
                 "https://x.com/compose/post",
                 "documented_authenticated_posting",
                 "https://docs.x.com/x-api/media/upload-media",
-                "X documents media uploads and post creation with authorized access. This build prepares files and a compose handoff; account connection and remote posting are not implemented.",
+                "Native X v2 media upload and post creation are implemented with an explicit token-reference profile, expected account identity and a separate Publish action. Account authorization and eligible API access must already exist. Live account acceptance remains separate from local protocol tests.",
             ),
             Self::CurseForge => (
                 "https://authors.curseforge.com/",
                 "documented_existing_project_file_upload",
                 "https://support.curseforge.com/support/solutions/articles/9000197321-curseforge-upload-api",
-                "CurseForge documents authenticated file uploads to an existing project. It is distinct from the discovery API and does not establish automatic project creation or image-gallery publication. Use the author portal with this pack.",
+                "Native authenticated household ZIP upload to an existing CurseForge project is implemented. The household archive requires separate review. This is the Upload API, not the discovery API; project creation, gallery editing and moderation remain in the author portal.",
             ),
             Self::LoversLab => (
                 "https://www.loverslab.com/files/",
@@ -93,7 +93,13 @@ impl Platform {
                 "Use the upload wizard and current Sims 4 creator guidelines. Screenshots and the downloadable Sim archive have separate requirements; a supported public upload API has not been verified.",
             ),
         };
-        PlatformCapability { platform: self, display_name: self.name().into(), implemented_mode: "prepared_files_and_browser_handoff".into(), handoff_url: url.into(), api_status: api.into(), details: detail.into(), documentation_url: source.into(), checked_on: "2026-11-28".into(), limits_policy: "Verify current account/site limits in the upload UI; masters are never silently resized or shortened".into() }
+        let implemented_mode = match self {
+            Self::Tumblr | Self::X | Self::CurseForge => {
+                "prepared_files_handoff_and_explicit_authenticated_publish"
+            }
+            Self::LoversLab | Self::ModTheSims => "prepared_files_and_browser_handoff",
+        };
+        PlatformCapability { platform: self, display_name: self.name().into(), implemented_mode: implemented_mode.into(), handoff_url: url.into(), api_status: api.into(), details: detail.into(), documentation_url: source.into(), checked_on: "2026-11-28".into(), limits_policy: "Publish preflight enforces supported media combinations; current account/site limits may still reject uploads. Masters are never silently resized or shortened".into() }
     }
 }
 
@@ -315,12 +321,27 @@ pub fn is_shareable_artifact(artifact: &crate::Artifact) -> bool {
         .unwrap_or("")
         .to_ascii_lowercase();
     match artifact.kind.as_str() {
-        "still" | "contact_sheet" => matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp"),
-        "standing_gif" | "turntable_gif" | "cinematic_gif" => extension == "gif",
-        "standing" | "turntable" | "cinematic" | "complete_film" => {
+        "still" | "contact_sheet" | "delivery_still" => {
+            matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp")
+        }
+        "standing_gif" | "turntable_gif" | "cinematic_gif" | "delivery_gif" => extension == "gif",
+        "standing" | "turntable" | "cinematic" | "complete_film" | "delivery_video" => {
             matches!(extension.as_str(), "mp4" | "webm")
         }
         _ => false,
+    }
+}
+
+pub(crate) fn verify_media_for_sharing(
+    store: &crate::RunStore,
+    artifact: &crate::Artifact,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if artifact.kind.starts_with("delivery_") {
+        crate::delivery::verify_current_delivery(store, artifact, cancel)?;
+        Ok(())
+    } else {
+        store.verify_artifact(artifact)
     }
 }
 
@@ -332,7 +353,17 @@ pub fn export_from_run(
     request: &ShareRequest,
     cancel: &AtomicBool,
 ) -> Result<ShareReceipt> {
+    let public_request = checked_request(store, request, cancel)?;
+    export_share_pack(store.root(), destination, &public_request, cancel)
+}
+
+fn checked_request(
+    store: &crate::RunStore,
+    request: &ShareRequest,
+    cancel: &AtomicBool,
+) -> Result<ShareRequest> {
     for item in &request.artifacts {
+        cancel_check(cancel)?;
         let artifact = store
             .manifest
             .artifacts
@@ -355,7 +386,7 @@ pub fn export_from_run(
         if artifact.sha256 != item.expected_sha256 {
             return Err("Share selection no longer matches the reviewed run receipt".into());
         }
-        store.verify_artifact(artifact)?;
+        verify_media_for_sharing(store, artifact, cancel)?;
     }
     let mut public_request = request.clone();
     if let Some(music) = &store.plan.music {
@@ -364,7 +395,20 @@ pub fn export_from_run(
             public_request.credits.push(credit);
         }
     }
-    export_share_pack(store.root(), destination, &public_request, cancel)
+    Ok(public_request)
+}
+
+/// Only the explicit household export service calls this after independently
+/// verifying its current Approved native ZIP. The marker spans media preparation
+/// and archive attachment, including the legitimate archive-only CurseForge case.
+pub(crate) fn export_household_media_pack(
+    store: &crate::RunStore,
+    destination: &Path,
+    request: &ShareRequest,
+    cancel: &AtomicBool,
+) -> Result<ShareReceipt> {
+    let public_request = checked_request(store, request, cancel)?;
+    export_share_pack_impl(store.root(), destination, &public_request, cancel, true)
 }
 
 /// Create a new directory exclusively. An interrupted/error pack retains an
@@ -375,8 +419,20 @@ pub fn export_share_pack(
     request: &ShareRequest,
     cancel: &AtomicBool,
 ) -> Result<ShareReceipt> {
+    export_share_pack_impl(capture_root, destination, request, cancel, false)
+}
+
+fn export_share_pack_impl(
+    capture_root: &Path,
+    destination: &Path,
+    request: &ShareRequest,
+    cancel: &AtomicBool,
+    household_attachment: bool,
+) -> Result<ShareReceipt> {
     cancel_check(cancel)?;
-    if request.artifacts.is_empty() {
+    if request.artifacts.is_empty()
+        && !(household_attachment && request.platform == Platform::CurseForge)
+    {
         return Err("Select at least one approved capture to share".into());
     }
     if request.artifacts.iter().any(|item| !item.approved) {
@@ -419,6 +475,12 @@ pub fn export_share_pack(
         &destination.join("INCOMPLETE"),
         b"Share preparation has not completed. Do not publish this directory.\n",
     )?;
+    if household_attachment {
+        write_new(
+            &destination.join("DOWNLOAD_INCOMPLETE"),
+            b"Household download attachment is incomplete. Do not publish this pack.\n",
+        )?;
+    }
     fs::create_dir(destination.join("media")).map_err(|e| e.to_string())?;
     let mut media = Vec::new();
     let mut notices = Vec::new();
@@ -450,7 +512,11 @@ pub fn export_share_pack(
         request.platform,
         Platform::CurseForge | Platform::LoversLab | Platform::ModTheSims
     ) {
-        notices.push("This media pack does not contain a downloadable Sim or CC. Attach the separately reviewed Tray archive and creator dependency links in the site's workflow.".into());
+        notices.push(if household_attachment {
+            "This pack includes the separately reviewed entire-household Tray archive in download/household.zip. All household members are included, including Sims not selected for capture. CC is not included; supply creator dependency links separately.".into()
+        } else {
+            "This media pack does not contain a downloadable Sim or CC. Attach the separately reviewed Tray archive and creator dependency links in the site's workflow.".into()
+        });
     }
     let receipt = ShareReceipt {
         schema: 1,
@@ -581,12 +647,17 @@ mod tests {
         assert!(!output.join("share.json").exists());
     }
     #[test]
-    fn no_platform_claims_an_upload_occurred() {
+    fn platform_capabilities_distinguish_explicit_publish_from_handoff() {
         for platform in Platform::ALL {
             let capability = platform.capability();
             assert_eq!(
                 capability.implemented_mode,
-                "prepared_files_and_browser_handoff"
+                match platform {
+                    Platform::Tumblr | Platform::X | Platform::CurseForge =>
+                        "prepared_files_handoff_and_explicit_authenticated_publish",
+                    Platform::LoversLab | Platform::ModTheSims =>
+                        "prepared_files_and_browser_handoff",
+                }
             );
             assert!(capability.handoff_url.starts_with("https://"));
             assert!(!capability.documentation_url.is_empty());

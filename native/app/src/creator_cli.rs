@@ -107,7 +107,14 @@ Commands
   verify       --run FOLDER             Hash all outputs and lossless master frames.
   review       --run FOLDER --artifact RELPATH [repeat] --approve|--reject|--pending
   regenerate   --run FOLDER --artifact RELPATH [repeat] [--prepare-only]
+  delivery     --run FOLDER --platform tumblr|x --artifact RELPATH [repeat]
+               Prepare platform-sized versions for review; preserve full-quality originals.
+  download     --run FOLDER --entire-household  Prepare a household Tray ZIP for review.
   share        --run FOLDER --platform NAME --out NEW_FOLDER [--artifact RELPATH ...]
+               [--include-household] Attach the separately approved household ZIP.
+  publish-profile --platform NAME       Print an editable token-reference profile.
+  publish-preview --run FOLDER --pack FOLDER --profile JSON
+  publish      --run FOLDER --pack FOLDER --profile JSON --fingerprint SHA256 --confirm
   platforms    List current sharing capabilities and official documentation.
   music        --file PATH --out NEW_WAVE --duration-ms N [music options]
   doctor       Report codecs and optionally --gpu for a real offscreen probe.
@@ -137,6 +144,12 @@ Review/share options
   Platforms: tumblr, x, curseforge, loverslab, mod_the_sims.
   Only currently approved, byte-verified media enter share packs. The result contains
   the site's upload/compose URL; preparing a pack never claims a remote post.
+  Household ZIPs contain the entire native household, including unselected Sims,
+  without CC packages. Review downloads/entire-household-tray.zip before attaching it.
+  Tumblr, X and existing CurseForge projects have explicit authenticated publication.
+  Publish requires the exact preview fingerprint, --confirm, and the profile's named
+  EXTERNAL_CAS_*_TOKEN environment variable. Profiles never contain token values.
+  Live publication uses Windows HTTPS; preview and handoff remain available elsewhere.
 
 --json-progress emits finite frame/job progress records on stderr.
 Ctrl-C cancels at the next job/frame boundary; resume retains verified masters.
@@ -155,6 +168,9 @@ impl Arguments {
             "--reject",
             "--pending",
             "--prepare-only",
+            "--entire-household",
+            "--include-household",
+            "--confirm",
             "--gpu",
             "--allow-preview",
             "--no-masters",
@@ -209,6 +225,9 @@ impl Arguments {
             "--caption",
             "--tag",
             "--credit",
+            "--pack",
+            "--profile",
+            "--fingerprint",
         ];
         let mut result = Self::default();
         let mut args = args;
@@ -248,6 +267,10 @@ impl Arguments {
         let allowed: &[&str] = match command {
             "defaults" | "platforms" => &[],
             "inventory" => &["--project"],
+            "publish-profile" => &["--platform"],
+            "publish-preview" => &["--run", "--pack", "--profile"],
+            "publish" => &["--run", "--pack", "--profile", "--fingerprint", "--confirm"],
+            "download" => &["--run", "--entire-household"],
             "plan" => &[
                 "--project",
                 "--game-root",
@@ -289,6 +312,7 @@ impl Arguments {
                 "--note",
             ],
             "regenerate" => &["--run", "--artifact", "--prepare-only", "--json-progress"],
+            "delivery" => &["--run", "--platform", "--artifact", "--json-progress"],
             "share" => &[
                 "--run",
                 "--platform",
@@ -298,6 +322,7 @@ impl Arguments {
                 "--caption",
                 "--tag",
                 "--credit",
+                "--include-household",
             ],
             "music" => &["--file", "--out", "--duration-ms"],
             "doctor" => &["--gpu"],
@@ -498,6 +523,42 @@ fn command_run(
             )
         }
         "share" => share(options, cancel),
+        "delivery" => {
+            let mut store = RunStore::open(Path::new(options.required("--run")?))?;
+            let platform = creator::share::Platform::parse(options.required("--platform")?)?;
+            let json = options.flag("--json-progress");
+            let summary = creator::delivery::prepare_for_platform(
+                &mut store,
+                platform,
+                &options.many("--artifact"),
+                cancel,
+                &mut |message| {
+                    if json {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({"phase":"platform_delivery","message":message})
+                        );
+                    } else {
+                        eprintln!("{message}");
+                    }
+                },
+            )?;
+            serde_json::to_value(summary).map_err(|e| e.to_string())
+        }
+        "download" => {
+            if !options.flag("--entire-household") {
+                return Err("Pass --entire-household to include every Sim in this household, including Sims not selected for capture; CC packages are excluded".into());
+            }
+            let mut store = RunStore::open(Path::new(options.required("--run")?))?;
+            let receipt = creator::download::prepare_household_archive(&mut store, cancel)?;
+            serde_json::to_value(receipt).map_err(|e| e.to_string())
+        }
+        "publish-profile" => {
+            let platform = creator::share::Platform::parse(options.required("--platform")?)?;
+            serde_json::to_value(creator::publish::PublishProfile::defaults(platform)?)
+                .map_err(|e| e.to_string())
+        }
+        "publish-preview" | "publish" => publish(command, options, cancel),
         "platforms" => Ok(serde_json::json!(
             creator::share::Platform::ALL.map(|p| p.capability())
         )),
@@ -614,13 +675,48 @@ fn share(options: &Arguments, cancel: &AtomicBool) -> Result<serde_json::Value> 
         credits,
         artifacts,
     };
-    let receipt = creator::share::export_from_run(
-        &store,
-        Path::new(options.required("--out")?),
-        &request,
-        cancel,
-    )?;
-    serde_json::to_value(receipt).map_err(|e| e.to_string())
+    let destination = Path::new(options.required("--out")?);
+    let (receipt, download) = if options.flag("--include-household") {
+        let (receipt, download) =
+            creator::download::export_household_share_pack(&store, destination, &request, cancel)?;
+        (receipt, Some(download))
+    } else {
+        (
+            creator::share::export_from_run(&store, destination, &request, cancel)?,
+            None,
+        )
+    };
+    let mut value = serde_json::to_value(receipt).map_err(|e| e.to_string())?;
+    if let Some(download) = download {
+        value["household_download"] = serde_json::to_value(download).map_err(|e| e.to_string())?;
+    }
+    Ok(value)
+}
+
+fn publish(command: &str, options: &Arguments, cancel: &AtomicBool) -> Result<serde_json::Value> {
+    // A live CLI write must refer to the content the caller actually previewed.
+    // Recomputing and accepting a fingerprint here would approve unseen changes.
+    if command == "publish" && !options.flag("--confirm") {
+        return Err("Publish sends this reviewed pack to the named account. Run publish-preview, then pass its --fingerprint SHA256 and --confirm to publish".into());
+    }
+    let expected = if command == "publish" {
+        Some(options.required("--fingerprint")?)
+    } else {
+        None
+    };
+    let store = RunStore::open(Path::new(options.required("--run")?))?;
+    let pack = Path::new(options.required("--pack")?);
+    let profile =
+        creator::publish::PublishProfile::load(Path::new(options.required("--profile")?))?;
+    if let Some(expected) = expected {
+        let outcome = creator::publish::publish_from_run(&store, pack, &profile, expected, cancel)?;
+        serde_json::to_value(outcome).map_err(|e| e.to_string())
+    } else {
+        serde_json::to_value(creator::publish::preview_from_run(
+            &store, pack, &profile, cancel,
+        )?)
+        .map_err(|e| e.to_string())
+    }
 }
 
 fn music(options: &Arguments, cancel: &AtomicBool) -> Result<serde_json::Value> {

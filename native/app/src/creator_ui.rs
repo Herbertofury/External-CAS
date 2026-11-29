@@ -5,6 +5,12 @@ use eframe::egui;
 use external_cas_creator::{
     self as creator, CapturePlan, CaptureSettings, CaptureSource, DraftIdentity, MusicChoice,
     Review, RunStore,
+    delivery::{self, DeliverySummary},
+    download::{self, HouseholdArchiveReceipt, PublicDownloadReceipt},
+    publish::{
+        self, PublishDestination, PublishOutcome, PublishPreview, PublishProfile, PublishState,
+        ReleaseType,
+    },
     run::{self, Progress},
     share::{self, Platform, ShareArtifact, ShareRequest},
     store::RunManifest,
@@ -12,6 +18,7 @@ use external_cas_creator::{
 use external_cas_tray::{ProjectDraft, TrayProject};
 use std::{
     collections::BTreeSet,
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -22,6 +29,8 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, String>;
+const DEFAULT_SHARE_TAGS: &str = "The Sims 4, Sims 4, Sim download";
+const DEFAULT_X_TAGS: &str = "TheSims4,Sims4,SimDownload";
 
 struct SimChoice {
     id: u64,
@@ -33,6 +42,15 @@ struct RunSnapshot {
     root: PathBuf,
     plan: CapturePlan,
     manifest: RunManifest,
+    household_download: Option<HouseholdArchiveReceipt>,
+}
+struct ReopenedShare {
+    snapshot: RunSnapshot,
+    directory: PathBuf,
+    receipt: share::ShareReceipt,
+    download: Option<PublicDownloadReceipt>,
+    preview: PublishPreview,
+    selected: BTreeSet<String>,
 }
 enum Finished {
     Inventory(Vec<SimChoice>),
@@ -45,6 +63,19 @@ enum Finished {
     Share {
         directory: PathBuf,
         receipt: share::ShareReceipt,
+        download: Option<PublicDownloadReceipt>,
+    },
+    Profile {
+        profile: PublishProfile,
+        path: PathBuf,
+        saved: bool,
+    },
+    PublishPreview(PublishPreview),
+    Published(PublishOutcome),
+    ReopenedShare(ReopenedShare),
+    Delivery {
+        summary: DeliverySummary,
+        snapshot: RunSnapshot,
     },
     Music {
         waveform: Vec<creator::audio::WaveformBin>,
@@ -123,6 +154,16 @@ pub struct State {
     share_tags: String,
     share_credits: String,
     last_share: Option<(PathBuf, share::ShareReceipt)>,
+    include_household_download: bool,
+    reveal_household_download: bool,
+    household_download: Option<HouseholdArchiveReceipt>,
+    prepared_download: Option<PublicDownloadReceipt>,
+    publish_profile: Option<PublishProfile>,
+    publish_profile_path: Option<PathBuf>,
+    publish_versions: String,
+    publish_preview: Option<PublishPreview>,
+    publish_outcome: Option<PublishOutcome>,
+    last_delivery: Option<DeliverySummary>,
 }
 
 impl Default for State {
@@ -167,9 +208,19 @@ impl Default for State {
             platform: Platform::Tumblr,
             share_title: String::new(),
             share_caption: String::new(),
-            share_tags: "The Sims 4, Sims 4, Sim download".into(),
+            share_tags: DEFAULT_SHARE_TAGS.into(),
             share_credits: String::new(),
             last_share: None,
+            include_household_download: false,
+            reveal_household_download: false,
+            household_download: None,
+            prepared_download: None,
+            publish_profile: None,
+            publish_profile_path: None,
+            publish_versions: String::new(),
+            publish_preview: None,
+            publish_outcome: None,
+            last_delivery: None,
         }
     }
 }
@@ -229,6 +280,7 @@ impl State {
                 self.worker = None;
                 match result {
                     Err(error) => {
+                        self.publish_preview = None;
                         self.status =
                             "The operation needs attention. Existing completed media is retained."
                                 .into();
@@ -252,7 +304,7 @@ impl State {
                                 || old.manifest.plan_sha256 != snapshot.manifest.plan_sha256
                         });
                         if changed {
-                            self.last_share = None;
+                            self.invalidate_prepared_share();
                         }
                         let motion_changed = self.motion.as_ref().is_some_and(|movie| {
                             movie.root != snapshot.root
@@ -306,6 +358,10 @@ impl State {
                             }
                         }
                         if plan_changed {
+                            self.last_delivery = None;
+                            self.include_household_download = false;
+                            self.reveal_household_download = false;
+                            self.household_download = None;
                             self.stop_playback();
                             self.settings = snapshot.plan.settings.clone();
                             self.music_enabled = snapshot.plan.music.is_some();
@@ -341,6 +397,16 @@ impl State {
                             self.music_beats.clear();
                             self.music_preview_seconds = 0.0;
                         }
+                        if let Some(receipt) = &snapshot.household_download {
+                            self.household_download = Some(receipt.clone());
+                            self.reveal_household_download = true;
+                        } else if !snapshot
+                            .manifest
+                            .artifacts
+                            .contains_key(download::HOUSEHOLD_ARCHIVE_PATH)
+                        {
+                            self.household_download = None;
+                        }
                         self.run = Some(snapshot);
                     }
                     Ok(Finished::Preview { key, size, rgba }) => {
@@ -357,12 +423,104 @@ impl State {
                             "Preview loaded. Originals retain their full capture resolution."
                                 .into();
                     }
-                    Ok(Finished::Share { directory, receipt }) => {
+                    Ok(Finished::Share {
+                        directory,
+                        receipt,
+                        download,
+                    }) => {
                         self.status = format!(
                             "{} share pack prepared. Review the files, then use the site's publish action.",
                             receipt.platform.display_name
                         );
                         self.last_share = Some((directory, receipt));
+                        self.prepared_download = download;
+                        self.publish_preview = None;
+                        self.publish_outcome = None;
+                    }
+                    Ok(Finished::Profile {
+                        profile,
+                        path,
+                        saved,
+                    }) => {
+                        if self.platform != profile.platform() {
+                            self.invalidate_prepared_share();
+                        }
+                        self.platform = profile.platform();
+                        adjust_default_tags(self.platform, &mut self.share_tags);
+                        self.publish_versions = match &profile.destination {
+                            PublishDestination::CurseForge {
+                                game_version_ids, ..
+                            } => game_version_ids
+                                .iter()
+                                .map(u64::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            _ => String::new(),
+                        };
+                        self.publish_profile = Some(profile);
+                        self.publish_profile_path = Some(path);
+                        self.publish_preview = None;
+                        self.publish_outcome = None;
+                        self.status = if saved {
+                            "Private publishing profile saved. Token values were not stored."
+                        } else {
+                            "Publishing profile loaded. Review the destination before publishing."
+                        }
+                        .into();
+                    }
+                    Ok(Finished::PublishPreview(preview)) => {
+                        self.publish_outcome = preview.previous.clone();
+                        self.publish_preview = Some(preview);
+                        self.status = "Publish preview verified against the current approved files. The final publish button sends this exact selection.".into();
+                    }
+                    Ok(Finished::Published(outcome)) => {
+                        self.status =
+                            format!("{}: {}", publish_outcome_label(&outcome), outcome.message);
+                        if let Some(preview) = &mut self.publish_preview {
+                            preview.previous = Some(outcome.clone());
+                        }
+                        self.publish_outcome = Some(outcome);
+                    }
+                    Ok(Finished::ReopenedShare(reopened)) => {
+                        self.stop_playback();
+                        self.preview = None;
+                        self.invalidate_prepared_share();
+                        self.platform = reopened.receipt.platform.platform;
+                        self.share_title = reopened.receipt.title.clone();
+                        self.share_caption = reopened.receipt.caption.clone();
+                        self.share_tags = reopened.receipt.tags.join(", ");
+                        self.share_credits = reopened.receipt.credits.join("\n");
+                        self.include_household_download = reopened.download.is_some();
+                        if let Some(receipt) = &reopened.snapshot.household_download {
+                            self.household_download = Some(receipt.clone());
+                        }
+                        self.selected_artifacts = reopened.selected;
+                        self.filter.clear();
+                        self.review_filter = None;
+                        self.run = Some(reopened.snapshot);
+                        self.publish_outcome = reopened.preview.previous.clone();
+                        self.publish_preview = Some(reopened.preview);
+                        self.prepared_download = reopened.download;
+                        self.last_share = Some((reopened.directory, reopened.receipt));
+                        self.status = "Existing prepared pack verified. Review its exact destination, attachments and prior outcome below.".into();
+                    }
+                    Ok(Finished::Delivery { summary, snapshot }) => {
+                        self.stop_playback();
+                        self.preview = None;
+                        self.invalidate_prepared_share();
+                        self.selected_artifacts = summary
+                            .artifacts
+                            .iter()
+                            .map(|artifact| artifact.path.clone())
+                            .collect();
+                        self.filter.clear();
+                        self.review_filter = None;
+                        self.status = format!(
+                            "{} platform versions are ready. New files remain Pending; review them before sharing.",
+                            summary.artifacts.len()
+                        );
+                        self.last_delivery = Some(summary);
+                        self.run = Some(snapshot);
                     }
                     Ok(Finished::Music {
                         waveform,
@@ -501,7 +659,8 @@ impl State {
             if let Some(error) = &self.error { ui.colored_label(ui.visuals().error_fg_color, error); }
             if let Some(worker) = &self.worker {
                 if let Ok(progress) = worker.progress.lock() { if let Some(progress) = &*progress {
-                    ui.label(format!("{} · {} completed outputs", progress.message, progress.completed_artifacts));
+                    if progress.phase == "delivery" { ui.label(&progress.message); }
+                    else { ui.label(format!("{} · {} completed outputs", progress.message, progress.completed_artifacts)); }
                     if let (Some(frame), Some(frames)) = (progress.frame, progress.frames) {
                         if frames > 0 { ui.add(egui::ProgressBar::new(frame as f32 / frames as f32).text(format!("Frame {frame} / {frames}"))); }
                     }
@@ -582,7 +741,7 @@ impl State {
                 if ui.add_enabled(draft.is_some() && game_root.is_some() && self.parent_directory.is_some() && !self.selected_sims.is_empty() && self.settings.validate().is_ok(), egui::Button::new("Generate all selected looks")).clicked() {
                     if let (Some(draft), Some(game_root), Some(parent)) = (draft.cloned(), game_root.clone(), self.parent_directory.clone()) {
                         let name = self.run_name.clone(); let settings = self.settings.clone(); let sims = self.selected_sims.iter().copied().collect::<Vec<_>>(); let music = self.music_choice();
-                        self.stop_playback(); self.last_share = None;
+                        self.stop_playback(); self.invalidate_prepared_share();
                         self.start(ctx, "Saving an isolated source revision and preparing captures…", move |cancel, progress, wake| {
                             validate_folder_name(&name)?;
                             let mut music = music?;
@@ -706,11 +865,11 @@ impl State {
                         .pick_folder()
                     {
                         self.stop_playback();
-                        self.start(ctx, "Verifying capture receipts…", move |_, _, _| {
+                        self.start(ctx, "Verifying capture receipts…", move |cancel, _, _| {
                             let store = RunStore::open(&root)?;
                             store.verify()?;
                             run::verify_masters(&store)?;
-                            Ok(Finished::Run(snapshot(&store)))
+                            Ok(Finished::Run(snapshot_with_download(&store, &cancel)?))
                         });
                     }
                 }
@@ -772,14 +931,14 @@ impl State {
             {
                 self.selected_artifacts
                     .extend(items.iter().map(|a| a.path.clone()));
-                self.last_share = None;
+                self.invalidate_prepared_share();
             }
             if ui
                 .add_enabled(!busy, egui::Button::new("Clear selection"))
                 .clicked()
             {
                 self.selected_artifacts.clear();
-                self.last_share = None;
+                self.invalidate_prepared_share();
             }
             ui.label(format!("{} selected", self.selected_artifacts.len()));
         });
@@ -798,7 +957,7 @@ impl State {
                             .on_hover_text("Select this capture")
                             .changed()
                         {
-                            self.last_share = None;
+                            self.invalidate_prepared_share();
                             if selected {
                                 self.selected_artifacts.insert(artifact.path.clone());
                             } else {
@@ -904,7 +1063,7 @@ impl State {
         };
         self.stop_playback();
         self.preview = None;
-        self.last_share = None;
+        self.invalidate_prepared_share();
         self.start(
             ctx,
             "Resuming verified capture work…",
@@ -930,6 +1089,19 @@ impl State {
 
     fn load_preview(&mut self, ctx: &egui::Context, root: PathBuf, key: String) {
         self.stop_playback();
+        if key == download::HOUSEHOLD_ARCHIVE_PATH {
+            self.preview = None;
+            self.reveal_household_download = true;
+            self.start(
+                ctx,
+                "Verifying the entire-household download for review…",
+                move |cancel, _, _| {
+                    let store = RunStore::open(&root)?;
+                    Ok(Finished::Run(snapshot_with_download(&store, &cancel)?))
+                },
+            );
+            return;
+        }
         if key.to_lowercase().ends_with(".mp4") || key.to_lowercase().ends_with(".gif") {
             match MotionPreview::open(ctx, root.clone(), key.clone()) {
                 Ok(decoder) => {
@@ -1341,6 +1513,541 @@ impl State {
         );
     }
 
+    fn invalidate_prepared_share(&mut self) {
+        self.last_share = None;
+        self.prepared_download = None;
+        self.publish_preview = None;
+        self.publish_outcome = None;
+    }
+
+    fn current_share_request(&self) -> Result<ShareRequest> {
+        let view = self.run.as_ref().ok_or("Open a capture run first")?;
+        Ok(ShareRequest {
+            platform: self.platform,
+            title: self.share_title.clone(),
+            caption: self.share_caption.clone(),
+            tags: self
+                .share_tags
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            credits: self
+                .share_credits
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            artifacts: self
+                .selected_artifacts
+                .iter()
+                .filter_map(|path| view.manifest.artifacts.get(path))
+                .filter(|artifact| share::is_shareable_artifact(artifact))
+                .map(|artifact| {
+                    let public_label = artifact
+                        .look_id
+                        .as_ref()
+                        .and_then(|id| view.plan.looks.iter().find(|look| &look.id == id))
+                        .map(|look| look.public_label())
+                        .unwrap_or_else(|| artifact.kind.clone());
+                    ShareArtifact {
+                        relative_path: artifact.path.clone(),
+                        expected_sha256: artifact.sha256.clone(),
+                        approved: artifact.review == Review::Approved,
+                        look_label: public_label.clone(),
+                        alt_text: public_label,
+                    }
+                })
+                .collect(),
+        })
+    }
+
+    fn prepare_share(&mut self, ctx: &egui::Context) {
+        let request = match self.current_share_request() {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        let Some(root) = self.run.as_ref().map(|run| run.root.clone()) else {
+            return;
+        };
+        let Some(parent) = rfd::FileDialog::new()
+            .set_title("Choose a parent folder for a new share pack")
+            .pick_folder()
+        else {
+            return;
+        };
+        let include_download = self.include_household_download;
+        let destination = parent.join(format!("Share-{}-{}", self.platform.slug(), timestamp()));
+        self.invalidate_prepared_share();
+        self.start(
+            ctx,
+            "Verifying approval and preparing the share pack…",
+            move |cancel, _, _| {
+                let store = RunStore::open(&root)?;
+                let (receipt, download) = if include_download {
+                    let (receipt, download) = download::export_household_share_pack(
+                        &store,
+                        &destination,
+                        &request,
+                        &cancel,
+                    )?;
+                    (receipt, Some(download))
+                } else {
+                    (
+                        share::export_from_run(&store, &destination, &request, &cancel)?,
+                        None,
+                    )
+                };
+                Ok(Finished::Share {
+                    directory: destination,
+                    receipt,
+                    download,
+                })
+            },
+        );
+    }
+
+    fn prepare_platform_versions(&mut self, ctx: &egui::Context) {
+        let Some(run) = &self.run else {
+            return;
+        };
+        let root = run.root.clone();
+        let selected = self
+            .selected_artifacts
+            .iter()
+            .filter_map(|path| run.manifest.artifacts.get(path))
+            .filter(|artifact| share::is_shareable_artifact(artifact))
+            .map(|artifact| artifact.path.clone())
+            .collect::<Vec<_>>();
+        let platform = self.platform;
+        self.stop_playback();
+        self.invalidate_prepared_share();
+        self.start(
+            ctx,
+            "Preparing platform versions from the selected captured media…",
+            move |cancel, progress, wake| {
+                let mut store = RunStore::open(&root)?;
+                let mut report = |message| {
+                    if let Ok(mut latest) = progress.lock() {
+                        *latest = Some(Progress {
+                            phase: "delivery".into(),
+                            look_id: None,
+                            frame: None,
+                            frames: None,
+                            completed_artifacts: 0,
+                            message,
+                        });
+                    }
+                    wake.request_repaint();
+                };
+                let summary = delivery::prepare_for_platform(
+                    &mut store,
+                    platform,
+                    &selected,
+                    &cancel,
+                    &mut report,
+                )?;
+                Ok(Finished::Delivery {
+                    summary,
+                    snapshot: snapshot(&store),
+                })
+            },
+        );
+    }
+
+    fn delivery_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, selected_count: usize) {
+        if matches!(self.platform, Platform::X | Platform::Tumblr) {
+            if ui
+                .add_enabled(
+                    selected_count > 0,
+                    egui::Button::new(format!(
+                        "Prepare {} versions for selected media",
+                        self.platform.name()
+                    )),
+                )
+                .clicked()
+            {
+                self.prepare_platform_versions(ctx);
+            }
+            ui.label("Platform versions keep the premium originals. New versions start Pending and are selected for review; they preserve frames, timing and audio. Incompatible duration or frame-count limits are reported without truncation.");
+        }
+        if let Some(summary) = &self.last_delivery {
+            egui::CollapsingHeader::new(format!("Prepared {} versions", summary.platform.name()))
+                .default_open(true)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("creator-delivery-results")
+                        .max_height(160.0)
+                        .show_rows(ui, 23.0, summary.artifacts.len(), |ui, rows| {
+                            for index in rows {
+                                let artifact = &summary.artifacts[index];
+                                let current = self
+                                    .run
+                                    .as_ref()
+                                    .and_then(|run| run.manifest.artifacts.get(&artifact.path))
+                                    .filter(|current| current.sha256 == artifact.sha256);
+                                if let Some(current) = current {
+                                    let dimensions = current
+                                        .dimensions
+                                        .map(|size| format!("{} × {}", size.width, size.height))
+                                        .unwrap_or_else(|| "dimensions unavailable".into());
+                                    ui.label(format!(
+                                        "{:?} · {} · {} · {:.2} MiB",
+                                        current.review,
+                                        current.path,
+                                        dimensions,
+                                        current.bytes as f64 / 1048576.0
+                                    ));
+                                } else {
+                                    ui.label(format!(
+                                        "{} changed or was archived; prepare a fresh version.",
+                                        artifact.path
+                                    ));
+                                }
+                            }
+                        });
+                    for notice in &summary.notices {
+                        ui.label(notice);
+                    }
+                    ui.label(
+                        "Review the selected files in section 2 before preparing the share pack.",
+                    );
+                });
+        }
+    }
+
+    fn household_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let reveal = std::mem::take(&mut self.reveal_household_download);
+        egui::CollapsingHeader::new("Optional household download").open(reveal.then_some(true)).show(ui, |ui| {
+            if ui.checkbox(&mut self.include_household_download, "Include the ENTIRE household Tray download in the prepared pack").changed() {
+                self.invalidate_prepared_share();
+            }
+            ui.label("The native Tray ZIP contains every Sim in the source household, including Sims not selected for capture. It includes no CC packages. This option starts off and requires separate archive review.");
+            if ui.add_enabled(self.run.is_some() && self.include_household_download, egui::Button::new("Prepare / verify entire-household download")).clicked() {
+                if let Some(root) = self.run.as_ref().map(|run| run.root.clone()) {
+                    self.invalidate_prepared_share();
+                    self.start(ctx, "Preparing the explicitly selected entire-household Tray archive…", move |cancel, _, _| {
+                        let mut store = RunStore::open(&root)?;
+                        let receipt = download::prepare_household_archive(&mut store, &cancel)?;
+                        let mut view = snapshot(&store); view.household_download = Some(receipt);
+                        Ok(Finished::Run(view))
+                    });
+                }
+            }
+            if let Some(receipt) = &self.household_download {
+                ui.label(format!("{} household Sims; {} selected for capture; {} native Tray members; {:.2} MiB.",
+                    receipt.household_sim_ids.len(), receipt.captured_sim_ids.len(), receipt.members.len(), receipt.archive_bytes as f64 / 1048576.0));
+                let decision = self.run.as_ref().and_then(|run| run.manifest.artifacts.get(&receipt.archive_path)).map(|artifact| artifact.review);
+                ui.label(format!("Archive review: {:?}", decision.unwrap_or(Review::Pending)));
+                if !receipt.native_game_acceptance { ui.label("This archive has not yet passed an in-game import check."); }
+                egui::CollapsingHeader::new("Review the native Tray members").show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("creator-household-members").max_height(140.0).show_rows(ui, 20.0, receipt.members.len(), |ui, rows| {
+                        for index in rows { let member = &receipt.members[index]; ui.label(format!("{} · {} bytes", member.filename, member.bytes)); }
+                    });
+                });
+                let path = receipt.archive_path.clone();
+                let mut review = None;
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(decision != Some(Review::Approved), egui::Button::new("Approve this entire-household download")).clicked() { review = Some(Review::Approved); }
+                    if ui.add_enabled(decision != Some(Review::Rejected), egui::Button::new("Reject download")).clicked() { review = Some(Review::Rejected); }
+                });
+                if let Some(review) = review {
+                    if let Some(root) = self.run.as_ref().map(|run| run.root.clone()) {
+                        self.invalidate_prepared_share();
+                        self.start(ctx, "Saving the household archive review…", move |cancel, _, _| {
+                            let mut store = RunStore::open(&root)?;
+                            download::verify_household_archive(&store, &cancel)?;
+                            store.review(&[path], review, "Explicit entire-household download review")?;
+                            Ok(Finished::Run(snapshot_with_download(&store, &cancel)?))
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    fn profile_with_versions(&self) -> Result<PublishProfile> {
+        let mut profile = self
+            .publish_profile
+            .clone()
+            .ok_or("This platform uses its upload-page handoff")?;
+        if let PublishDestination::CurseForge {
+            game_version_ids, ..
+        } = &mut profile.destination
+        {
+            *game_version_ids = parse_game_versions(&self.publish_versions)?;
+        }
+        profile.validate()?;
+        Ok(profile)
+    }
+
+    fn private_profile_exclusions(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        if let Some(run) = &self.run {
+            paths.push(run.root.clone());
+            paths.push(run.plan.source.game_root.clone());
+            paths.extend(run.plan.source.roots.iter().cloned());
+            if run.plan.source.project.is_absolute() {
+                paths.push(run.plan.source.project.clone());
+            } else if let Some(parent) = run.root.parent() {
+                paths.push(parent.to_path_buf());
+                paths.push(parent.join("source-project"));
+            }
+        }
+        if let Some((path, _)) = &self.last_share {
+            paths.push(path.clone());
+        }
+        paths
+    }
+
+    fn profile_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !matches!(
+            self.platform,
+            Platform::Tumblr | Platform::X | Platform::CurseForge
+        ) {
+            ui.label("Use the prepared pack and the platform's upload page for this service.");
+            return;
+        }
+        if self
+            .publish_profile
+            .as_ref()
+            .is_none_or(|profile| profile.platform() != self.platform)
+        {
+            self.publish_profile = PublishProfile::defaults(self.platform).ok();
+            self.publish_profile_path = None;
+            self.publish_versions.clear();
+            self.publish_preview = None;
+            self.publish_outcome = None;
+        }
+        egui::CollapsingHeader::new("Direct publishing profile").default_open(self.publish_profile_path.is_none()).show(ui, |ui| {
+            let Some(profile) = &mut self.publish_profile else { return; };
+            let mut changed = false;
+            match &mut profile.destination {
+                PublishDestination::Tumblr { blog } => {
+                    ui.horizontal(|ui| { ui.label("Tumblr short blog name"); changed |= ui.text_edit_singleline(blog).changed(); });
+                }
+                PublishDestination::X { user_id } => {
+                    ui.horizontal(|ui| { ui.label("Expected numeric X account ID"); changed |= ui.text_edit_singleline(user_id).changed(); });
+                    ui.label("The token's account identity is checked before upload.");
+                }
+                PublishDestination::CurseForge { project_id, release_type, display_name, .. } => {
+                    ui.horizontal(|ui| { ui.label("Existing CurseForge project ID"); changed |= ui.add(egui::DragValue::new(project_id).range(0..=u64::MAX)).changed(); });
+                    ui.horizontal(|ui| { ui.label("Game-version IDs, comma separated"); changed |= ui.text_edit_singleline(&mut self.publish_versions).changed(); });
+                    ui.horizontal(|ui| {
+                        ui.label("Release type");
+                        changed |= ui.selectable_value(release_type, ReleaseType::Release, "Release").changed();
+                        changed |= ui.selectable_value(release_type, ReleaseType::Beta, "Beta").changed();
+                        changed |= ui.selectable_value(release_type, ReleaseType::Alpha, "Alpha").changed();
+                    });
+                    ui.horizontal(|ui| { ui.label("Download display name"); changed |= ui.text_edit_singleline(display_name).changed(); });
+                    ui.label("CurseForge receives the separately approved whole-household ZIP in an existing project. Gallery/project creation is not part of this upload.");
+                }
+            }
+            ui.label("Authorized token environment variable:"); ui.monospace(&profile.token_env);
+            ui.label("Set that variable before starting External CAS. The profile stores its name and the selected destination, never the token value. No sign-in or publication occurs when saving a profile.");
+            if changed { self.publish_preview = None; self.publish_outcome = None; }
+            if let Some(path) = &self.publish_profile_path { ui.label(format!("Private profile: {}", path.display())); }
+            ui.horizontal(|ui| {
+                if ui.button("Load private profile…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Publishing profile", &["json"]).pick_file() {
+                        let exclusions = self.private_profile_exclusions();
+                        self.start(ctx, "Loading a private publishing profile…", move |_, _, _| {
+                            check_private_profile_location(&path, &exclusions)?;
+                            let profile = PublishProfile::load(&path)?;
+                            Ok(Finished::Profile { profile, path, saved: false })
+                        });
+                    }
+                }
+                if ui.button("Save private profile…").clicked() {
+                    match self.profile_with_versions() {
+                        Err(error) => self.error = Some(error),
+                        Ok(profile) => if let Some(path) = rfd::FileDialog::new().add_filter("Publishing profile", &["json"]).set_file_name("creator-publish-profile.json").save_file() {
+                            let exclusions = self.private_profile_exclusions();
+                            self.start(ctx, "Saving destination and token-variable reference…", move |_, _, _| {
+                                check_private_profile_location(&path, &exclusions)?;
+                                profile.save(&path)?;
+                                Ok(Finished::Profile { profile, path, saved: true })
+                            });
+                        },
+                    }
+                }
+            });
+        });
+    }
+
+    fn review_publication(&mut self, ctx: &egui::Context) {
+        let profile = match self.profile_with_versions() {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        let Some(root) = self.run.as_ref().map(|run| run.root.clone()) else {
+            return;
+        };
+        let Some(pack) = self.last_share.as_ref().map(|(path, _)| path.clone()) else {
+            return;
+        };
+        self.publish_preview = None;
+        self.publish_outcome = None;
+        self.start(
+            ctx,
+            "Checking the exact approved attachments and publishing destination…",
+            move |cancel, _, _| {
+                let store = RunStore::open(&root)?;
+                Ok(Finished::PublishPreview(publish::preview_from_run(
+                    &store, &pack, &profile, &cancel,
+                )?))
+            },
+        );
+    }
+
+    fn reopen_prepared_share(&mut self, ctx: &egui::Context) {
+        let profile = match self.profile_with_versions() {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        let Some(root) = self.run.as_ref().map(|run| run.root.clone()) else {
+            return;
+        };
+        let Some(pack) = rfd::FileDialog::new()
+            .set_title("Choose an existing prepared pack containing share.json")
+            .pick_folder()
+        else {
+            return;
+        };
+        self.start(
+            ctx,
+            "Verifying the existing pack against its current approved captures…",
+            move |cancel, _, _| {
+                Ok(Finished::ReopenedShare(read_existing_prepared_share(
+                    &root, &pack, &profile, &cancel,
+                )?))
+            },
+        );
+    }
+
+    fn publish_reviewed(&mut self, ctx: &egui::Context) {
+        let profile = match self.profile_with_versions() {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        let Some(root) = self.run.as_ref().map(|run| run.root.clone()) else {
+            return;
+        };
+        let Some(pack) = self.last_share.as_ref().map(|(path, _)| path.clone()) else {
+            return;
+        };
+        let Some(fingerprint) = self
+            .publish_preview
+            .as_ref()
+            .map(|preview| preview.fingerprint.clone())
+        else {
+            return;
+        };
+        self.start(
+            ctx,
+            "Publishing the explicitly reviewed selection…",
+            move |cancel, _, _| {
+                let store = RunStore::open(&root)?;
+                Ok(Finished::Published(publish::publish_from_run(
+                    &store,
+                    &pack,
+                    &profile,
+                    &fingerprint,
+                    &cancel,
+                )?))
+            },
+        );
+    }
+
+    fn publication_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !matches!(
+            self.platform,
+            Platform::Tumblr | Platform::X | Platform::CurseForge
+        ) {
+            return;
+        }
+        if ui
+            .add_enabled(
+                self.run.is_some(),
+                egui::Button::new("Open prepared pack for this profile…"),
+            )
+            .clicked()
+        {
+            self.reopen_prepared_share(ctx);
+        }
+        if ui
+            .add_enabled(
+                self.last_share.is_some(),
+                egui::Button::new("Review direct publication"),
+            )
+            .clicked()
+        {
+            self.review_publication(ctx);
+        }
+        let mut publish_clicked = false;
+        if let Some(preview) = &self.publish_preview {
+            ui.separator();
+            ui.label(egui::RichText::new(format!("Publish to {}", preview.destination)).strong());
+            ui.label(&preview.title);
+            ui.label(&preview.text);
+            for media in &preview.media {
+                ui.label(format!(
+                    "{} · {} · {:.2} MiB",
+                    media.file,
+                    media.mime,
+                    media.bytes as f64 / 1048576.0
+                ));
+            }
+            for notice in &preview.notices {
+                ui.label(notice);
+            }
+            let prior = self.publish_outcome.as_ref().or(preview.previous.as_ref());
+            let retry_blocked = prior.is_some_and(publication_retry_blocked);
+            publish_clicked = ui
+                .add_enabled(
+                    !retry_blocked,
+                    egui::Button::new(format!(
+                        "Publish this reviewed selection to {}",
+                        preview.destination
+                    )),
+                )
+                .clicked();
+            ui.label("This final button uploads the reviewed files and sends the site's publish/upload request. Preparing a pack never invokes it.");
+        }
+        if publish_clicked {
+            self.publish_reviewed(ctx);
+        }
+        if let Some(outcome) = &self.publish_outcome {
+            ui.label(egui::RichText::new(publish_outcome_label(outcome)).strong());
+            ui.label(&outcome.message);
+            if !outcome.remote_ids.is_empty() {
+                ui.label(format!("Remote IDs: {}", outcome.remote_ids.join(", ")));
+            }
+            if let Some(url) = &outcome.url {
+                if ui.button("Open remote result").clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+            if outcome.state == PublishState::Uncertain {
+                ui.label("The service may have accepted the request. Check the remote account before making another post; this operation is not retried automatically.");
+            }
+        }
+    }
+
     fn share_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("3. Share approved captures");
         let shareable_selected = self.run.as_ref().map_or(0, |run| {
@@ -1354,31 +2061,40 @@ impl State {
             "{shareable_selected} image/GIF/video outputs selected for sharing."
         ));
         if shareable_selected < self.selected_artifacts.len() {
-            ui.label("Soundtrack masters and internal receipts stay local and are excluded from sharing.");
+            ui.label("Soundtracks and internal receipts remain local. A household ZIP is included only through the separate explicit option below.");
         }
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
-            ui.horizontal_wrapped(|ui| { for platform in Platform::ALL { ui.selectable_value(&mut self.platform, platform, platform.name()); } });
+            let mut changed = false;
+            let previous_platform = self.platform;
+            ui.horizontal_wrapped(|ui| { for platform in Platform::ALL { changed |= ui.selectable_value(&mut self.platform, platform, platform.name()).changed(); } });
+            if self.platform != previous_platform { adjust_default_tags(self.platform, &mut self.share_tags); }
             ui.label(self.platform.capability().details);
-            ui.horizontal(|ui| { ui.label("Title"); ui.text_edit_singleline(&mut self.share_title); });
-            ui.label("Caption"); ui.add(egui::TextEdit::multiline(&mut self.share_caption).desired_rows(3).desired_width(f32::INFINITY));
-            ui.horizontal(|ui| { ui.label("Tags, separated by commas"); ui.text_edit_singleline(&mut self.share_tags); });
-            ui.label("Creator and CC credits / links (one per line)"); ui.add(egui::TextEdit::multiline(&mut self.share_credits).desired_rows(2).desired_width(f32::INFINITY));
-            if ui.add_enabled(shareable_selected > 0, egui::Button::new("Prepare selected approved media…")).clicked() {
-                if let (Some(view), Some(parent)) = (&self.run, rfd::FileDialog::new().set_title("Choose a parent folder for a new share pack").pick_folder()) {
-                    let request = ShareRequest { platform: self.platform, title: self.share_title.clone(), caption: self.share_caption.clone(), tags: self.share_tags.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect(), credits: self.share_credits.lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect(), artifacts: self.selected_artifacts.iter().filter_map(|path| view.manifest.artifacts.get(path)).filter(|artifact| share::is_shareable_artifact(artifact)).map(|artifact| { let public_label = artifact.look_id.as_ref().and_then(|id| view.plan.looks.iter().find(|l| &l.id == id)).map(|l| l.public_label()).unwrap_or_else(|| artifact.kind.clone()); ShareArtifact { relative_path: artifact.path.clone(), expected_sha256: artifact.sha256.clone(), approved: artifact.review == Review::Approved, look_label: public_label.clone(), alt_text: public_label } }).collect() };
-                    let root = view.root.clone(); let destination = parent.join(format!("Share-{}-{}", self.platform.slug(), timestamp()));
-                    self.start(ctx, "Verifying approval and preparing the share pack…", move |cancel, _, _| { let store = RunStore::open(&root)?; let receipt = share::export_from_run(&store, &destination, &request, &cancel)?; Ok(Finished::Share { directory: destination, receipt }) });
-                }
-            }
+            ui.horizontal(|ui| { ui.label("Title"); changed |= ui.text_edit_singleline(&mut self.share_title).changed(); });
+            ui.label("Caption"); changed |= ui.add(egui::TextEdit::multiline(&mut self.share_caption).desired_rows(3).desired_width(f32::INFINITY)).changed();
+            ui.horizontal(|ui| { ui.label("Tags, separated by commas"); changed |= ui.text_edit_singleline(&mut self.share_tags).changed(); });
+            if self.platform == Platform::X { ui.label("X tags use letters, digits and underscores, for example TheSims4. Custom tags are preserved for you to edit."); }
+            ui.label("Creator and CC credits / links (one per line)"); changed |= ui.add(egui::TextEdit::multiline(&mut self.share_credits).desired_rows(2).desired_width(f32::INFINITY)).changed();
+            if changed { self.invalidate_prepared_share(); }
+            self.delivery_controls(ui, ctx, shareable_selected);
+            self.household_controls(ui, ctx);
+            self.profile_controls(ui, ctx);
+            let archive_only = self.platform == Platform::CurseForge && self.include_household_download && self.run.as_ref().and_then(|run| run.manifest.artifacts.get(download::HOUSEHOLD_ARCHIVE_PATH)).is_some_and(|artifact| artifact.review == Review::Approved);
+            let prepare_label = if shareable_selected == 0 && archive_only { "Prepare approved household download…" } else { "Prepare selected approved media…" };
+            if ui.add_enabled(shareable_selected > 0 || archive_only, egui::Button::new(prepare_label)).clicked() { self.prepare_share(ctx); }
+            let mut open_pack = None;
             if let Some((directory, receipt)) = &self.last_share {
-                ui.label(format!("Prepared: {}", directory.display()));
+                ui.label(format!("Prepared locally: {}", directory.display()));
+                if let Some(download) = &self.prepared_download { ui.label(format!("Includes the explicitly approved whole-household ZIP: {} Sims, {} captured.", download.household_member_count, download.captured_member_count)); }
                 ui.horizontal(|ui| {
-                    if ui.button(format!("Open {} sharing page", receipt.platform.display_name)).clicked() { ctx.open_url(egui::OpenUrl::new_tab(&receipt.platform.handoff_url)); }
+                    if ui.button("Open prepared files").clicked() { open_pack = Some(directory.clone()); }
+                    if ui.button(format!("Open {} upload page", receipt.platform.platform.name())).clicked() { ctx.open_url(egui::OpenUrl::new_tab(&receipt.platform.platform.capability().handoff_url)); }
                     if ui.button("Copy caption and credits").clicked() { ctx.copy_text(format!("{}\n\n{}\n\n{}\n\n{}", receipt.title, receipt.caption, receipt.credits.join("\n"), receipt.tags.join(", "))); }
                 });
                 for notice in &receipt.notices { ui.label(notice); }
             }
-            ui.label("A prepared pack is not a published post. The site confirms the selected account, media, caption and final publication.");
+            if let Some(path) = open_pack { self.open_file(ctx, path); }
+            self.publication_controls(ui, ctx);
+            ui.label("Local preparation, remote upload and published posts have separate receipts and status.");
         });
     }
 }
@@ -1401,7 +2117,154 @@ fn snapshot(store: &RunStore) -> RunSnapshot {
         root: store.root().to_path_buf(),
         plan: store.plan.clone(),
         manifest: store.manifest.clone(),
+        household_download: None,
     }
+}
+fn snapshot_with_download(store: &RunStore, cancel: &AtomicBool) -> Result<RunSnapshot> {
+    let mut view = snapshot(store);
+    if store
+        .manifest
+        .artifacts
+        .contains_key(download::HOUSEHOLD_ARCHIVE_PATH)
+    {
+        view.household_download = Some(download::verify_household_archive(store, cancel)?);
+    }
+    Ok(view)
+}
+fn read_existing_prepared_share(
+    root: &Path,
+    pack: &Path,
+    profile: &PublishProfile,
+    cancel: &AtomicBool,
+) -> Result<ReopenedShare> {
+    let store = RunStore::open(root)?;
+    creator::store::reject_symlink_components(pack)?;
+    let pack = pack.canonicalize().map_err(|error| error.to_string())?;
+    let receipt_path = creator::store::safe_join(&pack, "share.json")?;
+    let metadata = std::fs::symlink_metadata(&receipt_path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.len() > publish::MAX_RESPONSE_BYTES as u64 {
+        return Err("Prepared share receipt must be a bounded regular file".into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&receipt_path)
+        .map_err(|error| error.to_string())?
+        .take(publish::MAX_RESPONSE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > publish::MAX_RESPONSE_BYTES {
+        return Err("Prepared share receipt exceeds the bounded publication metadata size".into());
+    }
+    let receipt_hash = creator::hex_sha256(&bytes);
+    let receipt: share::ShareReceipt =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid prepared share receipt")?;
+    // This is the same locked, current-approval and hash preflight used by the
+    // final action. It does not read a token or send a network request.
+    let preview = publish::preview_from_run(&store, &pack, profile, cancel)?;
+    if creator::hash_file(&receipt_path)? != receipt_hash {
+        return Err("The prepared pack changed while opening; open and review it again".into());
+    }
+    let attachment = creator::store::safe_join(&pack, "download.json")?;
+    let download = if attachment.exists() {
+        Some(download::verify_download_attachment(&pack, cancel)?)
+    } else {
+        None
+    };
+    let selected = receipt
+        .media
+        .iter()
+        .map(|item| {
+            store
+                .manifest
+                .artifacts
+                .values()
+                .find(|artifact| {
+                    artifact.sha256 == item.sha256
+                        && artifact.bytes == item.bytes
+                        && artifact.review == Review::Approved
+                        && share::is_shareable_artifact(artifact)
+                })
+                .map(|artifact| artifact.path.clone())
+                .ok_or_else(|| {
+                    "A prepared attachment no longer has a current approved capture".to_string()
+                })
+        })
+        .collect::<Result<BTreeSet<_>>>()?;
+    let snapshot = if download.is_some() {
+        snapshot_with_download(&store, cancel)?
+    } else {
+        snapshot(&store)
+    };
+    Ok(ReopenedShare {
+        snapshot,
+        directory: pack,
+        receipt,
+        download,
+        preview,
+        selected,
+    })
+}
+fn parse_game_versions(text: &str) -> Result<Vec<u64>> {
+    text.split(|character: char| character == ',' || character.is_whitespace())
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value.parse().map_err(|_| {
+                "CurseForge game-version IDs must be comma-separated positive integers".into()
+            })
+        })
+        .collect()
+}
+fn adjust_default_tags(platform: Platform, tags: &mut String) {
+    if platform == Platform::X && tags == DEFAULT_SHARE_TAGS {
+        *tags = DEFAULT_X_TAGS.into();
+    }
+}
+fn publish_outcome_label(outcome: &PublishOutcome) -> &'static str {
+    match (outcome.state, outcome.complete) {
+        (PublishState::Prepared, _) => "Prepared locally",
+        (PublishState::Uploaded, true) => "File upload accepted",
+        (PublishState::Uploaded, false) => "Media uploaded; publication incomplete",
+        (PublishState::Published, true) => "Published",
+        (PublishState::Published, false) => "Publication needs attention",
+        (PublishState::Uncertain, _) => "Remote result uncertain",
+    }
+}
+fn publication_retry_blocked(outcome: &PublishOutcome) -> bool {
+    outcome.complete
+        || matches!(
+            outcome.state,
+            PublishState::Published | PublishState::Uncertain
+        )
+}
+fn check_private_profile_location(path: &Path, forbidden: &[PathBuf]) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent
+        .canonicalize()
+        .map_err(|error| format!("Profile parent folder must exist: {error}"))?;
+    let name = path.file_name().ok_or("Choose a profile JSON filename")?;
+    let target = parent.join(name);
+    for directory in forbidden {
+        if let Ok(directory) = directory.canonicalize() {
+            if target.starts_with(directory) {
+                return Err("Choose a private profile folder outside capture bundles, share packs and installed source folders".into());
+            }
+        }
+    }
+    // A previously prepared pack may no longer be the current UI selection.
+    // Inspect ancestor markers as well so profiles never enter old public packs.
+    for ancestor in parent.ancestors() {
+        if ancestor.join("share.json").is_file()
+            || ancestor.join("creator-run.json").is_file()
+            || ancestor.join("INCOMPLETE").is_file() && ancestor.join("media").is_dir()
+        {
+            return Err(
+                "Publishing profiles must stay outside capture and share-pack folders".into(),
+            );
+        }
+    }
+    Ok(())
 }
 fn dimensions(ui: &mut egui::Ui, size: &mut creator::Dimensions) {
     ui.horizontal(|ui| {
@@ -1440,4 +2303,196 @@ fn open_system(path: &Path) -> Result<()> {
         .spawn()
         .map_err(|e| format!("Could not open the system application: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopen_prepared_pack_keeps_fingerprint_and_refuses_revoked_approval() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "external-cas-reopen-pack-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&fixture.0).unwrap();
+        let root = fixture.0.join("capture");
+        let mut store = RunStore::create(
+            &root,
+            CapturePlan {
+                schema: creator::SCHEMA_VERSION,
+                source: CaptureSource {
+                    project: fixture.0.join("source"),
+                    game_root: fixture.0.join("game"),
+                    roots: Vec::new(),
+                    diagnostic_packages: Vec::new(),
+                    draft: DraftIdentity {
+                        revision: 0,
+                        documents: Vec::new(),
+                    },
+                },
+                settings: CaptureSettings::default(),
+                music: None,
+                inventory: Vec::new(),
+                looks: Vec::new(),
+            },
+        )
+        .unwrap();
+        let mut stage = store.stage("look/front.png").unwrap();
+        let size = creator::Dimensions {
+            width: 2,
+            height: 2,
+        };
+        creator::media::write_png(stage.file(), size, &[20, 30, 40, 255].repeat(4)).unwrap();
+        let artifact = store
+            .commit(stage, None, "still", Some(size), Some(1))
+            .unwrap();
+        store
+            .review(
+                &[artifact.path.clone()],
+                Review::Approved,
+                "Reviewed fixture",
+            )
+            .unwrap();
+        let request = ShareRequest {
+            platform: Platform::Tumblr,
+            title: "Recovered title".into(),
+            caption: "Recovered caption".into(),
+            tags: vec!["Sims4".into()],
+            credits: Vec::new(),
+            artifacts: vec![ShareArtifact {
+                relative_path: artifact.path.clone(),
+                expected_sha256: artifact.sha256.clone(),
+                approved: true,
+                look_label: "Base form".into(),
+                alt_text: "Base form".into(),
+            }],
+        };
+        let pack = fixture.0.join("public");
+        let cancel = AtomicBool::new(false);
+        share::export_from_run(&store, &pack, &request, &cancel).unwrap();
+        let mut profile = PublishProfile::defaults(Platform::Tumblr).unwrap();
+        profile.destination = PublishDestination::Tumblr {
+            blog: "creator-fixture".into(),
+        };
+        let expected = publish::preview_from_run(&store, &pack, &profile, &cancel)
+            .unwrap()
+            .fingerprint;
+        let receipt_hash = creator::hash_file(&pack.join("share.json")).unwrap();
+        drop(store);
+        let restored = read_existing_prepared_share(&root, &pack, &profile, &cancel).unwrap();
+        assert_eq!(restored.preview.fingerprint, expected);
+        assert_eq!(restored.receipt.caption, "Recovered caption");
+        assert_eq!(restored.selected, BTreeSet::from([artifact.path.clone()]));
+        assert_eq!(
+            creator::hash_file(&pack.join("share.json")).unwrap(),
+            receipt_hash
+        );
+        assert!(!root.join("publish").exists());
+        let mut store = RunStore::open(&root).unwrap();
+        store
+            .review(
+                &[artifact.path],
+                Review::Rejected,
+                "Revoked fixture approval",
+            )
+            .unwrap();
+        drop(store);
+        assert!(read_existing_prepared_share(&root, &pack, &profile, &cancel).is_err());
+    }
+
+    #[test]
+    fn partial_upload_is_not_presented_as_published_or_complete() {
+        let mut outcome = PublishOutcome {
+            state: PublishState::Uploaded,
+            complete: false,
+            operation_id: "fixture-operation".into(),
+            remote_ids: vec!["uploaded-media".into()],
+            url: None,
+            message: "A media upload completed before cancellation.".into(),
+        };
+        assert_eq!(
+            publish_outcome_label(&outcome),
+            "Media uploaded; publication incomplete"
+        );
+        assert!(!publication_retry_blocked(&outcome));
+        // CurseForge's accepted file is a completed upload, not a social post.
+        outcome.complete = true;
+        assert_eq!(publish_outcome_label(&outcome), "File upload accepted");
+        assert!(publication_retry_blocked(&outcome));
+        outcome.state = PublishState::Uncertain;
+        outcome.complete = false;
+        assert_eq!(publish_outcome_label(&outcome), "Remote result uncertain");
+        assert!(publication_retry_blocked(&outcome));
+        outcome.state = PublishState::Published;
+        outcome.complete = true;
+        assert_eq!(publish_outcome_label(&outcome), "Published");
+        assert!(publication_retry_blocked(&outcome));
+    }
+
+    #[test]
+    fn private_profile_files_cannot_enter_capture_or_current_or_old_share_folders() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "external-cas-profile-location-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&fixture.0).unwrap();
+        for directory in [
+            "capture",
+            "public/media",
+            "incomplete/media",
+            "private",
+            "source",
+        ] {
+            std::fs::create_dir_all(fixture.0.join(directory)).unwrap();
+        }
+        std::fs::write(fixture.0.join("capture/creator-run.json"), b"{}").unwrap();
+        std::fs::write(fixture.0.join("public/share.json"), b"{}").unwrap();
+        std::fs::write(fixture.0.join("incomplete/INCOMPLETE"), b"not complete").unwrap();
+        // Markers protect packs even after they are no longer current in the UI.
+        for directory in ["capture", "public/media", "incomplete/media"] {
+            assert!(
+                check_private_profile_location(
+                    &fixture.0.join(directory).join("profile.json"),
+                    &[]
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            check_private_profile_location(
+                &fixture.0.join("source/profile.json"),
+                &[fixture.0.join("source")]
+            )
+            .is_err()
+        );
+        assert!(
+            check_private_profile_location(
+                &fixture.0.join("private/profile.json"),
+                &[fixture.0.join("source")]
+            )
+            .is_ok()
+        );
+        assert!(!fixture.0.join("private/profile.json").exists());
+    }
 }

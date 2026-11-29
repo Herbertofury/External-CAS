@@ -24,4 +24,8 @@ symphonia = { version = "=0.6.1", features = ["all"] }
 rubato = "=5.1.0"
 audioadapter-buffers = "=5.1.0"
 hound = "=3.5.1"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
 

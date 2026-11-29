@@ -4,6 +4,72 @@ use external_cas_creator::{Artifact, Review, RunStore, hex_sha256};
 use std::{fs, io::Write};
 
 #[test]
+fn auxiliary_exports_and_interrupted_commit_recovery_preserve_capture_completion() {
+    let fixture = Fixture::new();
+    let mut store = RunStore::create(&fixture.run_path(), fixture.plan(fast_settings())).unwrap();
+    store.manifest.complete = true;
+    store.save().unwrap();
+    for (index, kind) in [
+        "household_tray_archive",
+        "household_tray_receipt",
+        "delivery_still",
+        "delivery_gif",
+        "delivery_video",
+        "delivery_receipt",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut stage = store.stage(&format!("auxiliary/{index}.fixture")).unwrap();
+        stage
+            .file()
+            .write_all(b"independent storage transaction fixture")
+            .unwrap();
+        store.commit(stage, None, kind, None, None).unwrap();
+        assert!(
+            store.manifest.complete,
+            "{kind} must not change capture completion"
+        );
+    }
+    // Simulate interruption after the final auxiliary bytes reached disk but
+    // before their pending transaction reached the run manifest.
+    let bytes = b"independent interrupted auxiliary receipt";
+    let relative = "auxiliary/recovered.json";
+    fs::write(store.path(relative).unwrap(), bytes).unwrap();
+    let artifact = Artifact {
+        path: relative.into(),
+        look_id: None,
+        kind: "delivery_receipt".into(),
+        sha256: hex_sha256(bytes),
+        bytes: bytes.len() as u64,
+        dimensions: None,
+        frames: None,
+        review: Review::Pending,
+        note: String::new(),
+    };
+    fs::write(
+        store.root().join("creator-pending.json"),
+        serde_json::to_vec(&serde_json::json!({"operation":"commit","artifact":artifact})).unwrap(),
+    )
+    .unwrap();
+    drop(store);
+    let mut store = RunStore::open(&fixture.run_path()).unwrap();
+    assert!(store.manifest.complete);
+    assert!(store.manifest.artifacts.contains_key(relative));
+    assert!(!store.root().join("creator-pending.json").exists());
+    let mut stage = store.stage("new-native-capture.fixture").unwrap();
+    stage
+        .file()
+        .write_all(b"new capture output must invalidate completion")
+        .unwrap();
+    store.commit(stage, None, "still", None, None).unwrap();
+    assert!(
+        !store.manifest.complete,
+        "Actual capture output still requires full run finalization"
+    );
+}
+
+#[test]
 fn portable_source_project_survives_a_bundle_rename_without_rewriting_its_plan() {
     let fixture = Fixture::new();
     let original = fs::read(fixture.source.join(common::HOUSEHOLD)).unwrap();

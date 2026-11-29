@@ -41,8 +41,18 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $platforms.Count -ne 5) { throw 'Creator platform command failed' }
           $doctor = & .\target\debug\external-cas-cli.exe doctor | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $doctor.external_encoder_process_required -ne $false) { throw 'Creator offline codec command failed' }
+          $profile = & .\target\debug\external-cas-cli.exe publish-profile --platform tumblr | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $profile.token_env -ne 'EXTERNAL_CAS_TUMBLR_TOKEN') { throw 'Creator token-reference profile command failed' }
           & .\target\debug\external-cas-cli.exe --help
           if ($LASTEXITCODE -ne 0) { throw 'Creator console help failed' }
+      - name: Exercise complete Creator console fixture workflows
+        shell: pwsh
+        run: |
+          $env:EXTERNAL_CAS_CLI = (Resolve-Path .\target\debug\external-cas-cli.exe).Path
+          cargo test -p external-cas-creator --test capture_workflow native_cli_ --locked -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Creator console capture/share fixture workflow failed' }
+          cargo test -p external-cas-creator --test cli_publication --locked -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Creator console download/publish preflight fixture workflow failed' }
       - name: Validate publication boundary
         shell: pwsh
         run: |

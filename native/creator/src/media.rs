@@ -576,7 +576,22 @@ impl<W: Write> GifWriter<W> {
     }
 
     pub fn push_frame(&mut self, index: u32, rgba: &[u8]) -> Result<()> {
+        self.push_frame_with_delay(index, rgba, gif_delay(self.fps, index)?)
+    }
+
+    /// Preserve an existing GIF's exact integer delay while preparing a
+    /// separately reviewed size derivative. Zero delays are not representable
+    /// by this finite frame timeline; no frame is dropped or merged.
+    pub fn push_frame_with_delay(
+        &mut self,
+        index: u32,
+        rgba: &[u8],
+        delay_centiseconds: u16,
+    ) -> Result<()> {
         check_index(index, self.next, self.expected)?;
+        if delay_centiseconds == 0 {
+            return Err("GIF frame delay must be at least one centisecond".into());
+        }
         validate_rgba(self.size, rgba)?;
         // GIF has binary transparency: do not silently threshold antialiasing.
         if rgba.chunks_exact(4).any(|p| p[3] != 0 && p[3] != 255) {
@@ -614,7 +629,7 @@ impl<W: Write> GifWriter<W> {
         let frame = gif::Frame {
             width: self.size.width as u16,
             height: self.size.height as u16,
-            delay: gif_delay(self.fps, index)?,
+            delay: delay_centiseconds,
             dispose: if transparent.is_some() {
                 gif::DisposalMethod::Background
             } else {
@@ -638,7 +653,7 @@ impl<W: Write> GifWriter<W> {
             height: self.size.height,
             frames: self.next,
             fps: self.fps,
-            color: "sRGB indexed; centisecond timestamps rounded at frame boundaries".into(),
+            color: "sRGB indexed; exact positive centisecond frame delays".into(),
             audio_samples_per_channel: 0,
             audio_sample_rate: None,
         };

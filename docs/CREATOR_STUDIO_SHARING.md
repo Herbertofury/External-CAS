@@ -1,8 +1,10 @@
 # Creator Studio music and sharing
 
 Source checkpoint, researched 2026-11-28. These services operate on explicitly
-selected local media. They do not connect to a running game, publish a post,
-download a music catalog, or establish full appearance/release acceptance.
+selected local media. Publishing requires a separate reviewed action and an
+already-authorized account; no live posts were sent during development. They do
+not connect to a running game or download a music catalog. Full appearance and
+release acceptance remain separate.
 
 ## Implemented music preparation
 
@@ -100,23 +102,84 @@ media pack does not silently collect creator or game package files.
 
 | Platform | Current documented capability | Implemented behavior |
 | --- | --- | --- |
-| Tumblr | OAuth-authenticated Neue Post Format content/media creation | Prepared files/caption and photo-compose handoff; no account or post API client |
-| X | Authenticated image/GIF upload, chunked video upload and post creation | Prepared files/caption and compose handoff; no account or post API client |
-| CurseForge | Separate author API for uploading files to an **existing** project | Prepared media and author-portal handoff; no claim of automatic project/gallery creation |
+| Tumblr | OAuth-authenticated Neue Post Format content/media creation | Native NPF multipart publication, explicit blog/profile and current approved-content preview; photo-compose handoff also retained |
+| X | Authenticated image/GIF upload, chunked video upload and post creation | Native v2 initialize/append/finalize/status and post creation, verified expected user identity and explicit preview; compose handoff retained |
+| CurseForge | Separate author API for uploading files to an **existing** project | Native reviewed-household ZIP upload with project/version/release selection; returned file acceptance does not imply public approval or gallery creation |
 | LoversLab | Supported public upload API not established in this research | Prepared files/caption and site file-submission handoff |
 | Mod The Sims | Creator-guideline and upload-wizard workflow; public upload API not established | Prepared files/caption and wizard handoff, with unsupported media types called out |
 
-Platform/account limits are checked in the actual upload workflow; masters are
-retained. Opening a URL or making a pack is never reported as uploading or
-publishing. The creator chooses the account/project, attaches files, reviews
-the post, and uses the site's publish action. Production API clients require
-separate authentication, selected-account preview, idempotency and remote
-receipt/readback acceptance.
+Local API preflight checks supported media combinations and bounded request
+sizes. Account-specific limits may still reject an upload; masters are retained.
+Opening a URL or making a pack is never reported as uploading or publishing.
+The creator chooses the account/project, previews the exact text and attachments,
+and invokes Publish explicitly. Production account authorization and live
+upload/readback acceptance remain separate from protocol tests.
+
+### Explicit household download
+
+`download.rs` packages the native Tray snapshot pinned by the capture plan.
+This is an **entire-household** export: unselected household members remain
+included, and the UI/CLI make that scope explicit. It is not a selected-Sim
+extraction. Unknown native fields remain untouched. Native files are parsed
+again from the ZIP and checked against member hashes before commit.
+
+The fixed managed archive `downloads/entire-household-tray.zip` starts Pending.
+Its private companion receipt records source identity inside the run only.
+Once separately approved, explicit attachment adds `download/household.zip` and
+a public `download.json` and `download/README.txt` to the chosen pack. The ZIP
+itself contains only native Tray files; installation text and checksums stay
+outside it for native file installation and site compatibility. A `DOWNLOAD_INCOMPLETE` marker
+survives any incomplete attachment. The public receipt records counts, native
+member filenames and checksums without source paths or selection identities.
+Originals remain unchanged. ZIP compression uses pinned zip 9.9.0 with only
+the pure Rust flate2/zlib-rs DEFLATE feature.
+
+CC packages, music and game data are never collected into this archive. The
+native household can still reference required creator content; creators supply
+those links separately. Real-game import and appearance acceptance remain open.
+
+### Publication, identity and interruption
+
+`publish.rs` owns the shared API workflow. A profile contains only destination
+identifiers and one service-specific environment-variable name. It cannot
+select arbitrary environment variables or serialize a token. The creator
+supplies an already-authorized access token; this checkpoint does not perform
+account signup, OAuth consent or token renewal. Tumblr checks that the token
+can post to the named blog; X checks the expected numeric user ID before upload.
+
+Preflight binds the exact reviewed public receipt bytes, content and destination
+to one fingerprint. CurseForge additionally binds the separately approved
+household-download receipt. Current Approved run
+artifacts are independently verified before every attempt; moving identical
+private bytes cannot create a new key that evades an uncertain operation.
+Publication rechecks this while holding the run lock, then snapshots the exact
+bytes before any mutation. CLI publication requires both that fingerprint and
+`--confirm`. In the native UI, a separate final button follows the concrete
+preview. Changing the selection, caption, profile or attachment invalidates it.
+
+The Rust client streams through the Windows WinHTTP OS interface with official
+hosts, bounded responses, timeouts and cancellation. It does not invoke a shell,
+HTTP utility or browser. The transport is abstracted for memory-only protocol
+tests; no local test server or live account is required. Pack preparation and
+local preview work on other hosts; live transport is Windows-only.
+
+Durable private journals precede mutations and distinguish Prepared, Uploaded,
+Published and Uncertain. `complete` is true only for confirmed Tumblr/X post
+creation or CurseForge file acceptance. Uploaded X media without a created post
+is incomplete. Confirmed operations return their prior receipt without sending
+again. Ambiguous mutations never retry automatically; they require checking the
+service before another attempt. No account or private Sim was uploaded during
+development.
 
 The CurseForge author upload API is specifically **not** the public discovery
 API. Its official documentation describes multipart `metadata` and `file`
 fields, an existing project ID, token authentication and a returned file ID.
 That evidence does not establish a media-gallery or new-project creation API.
+The [Sims 4 moderation requirements](https://support.curseforge.com/support/solutions/articles/9000197279-moderation-policies)
+require household binary and trayitem files plus at least one SGI or HHI file
+for a Sims/Households submission. CurseForge preflight checks this native-file
+shape; a minimal structural parser fixture is not enough. Source preservation
+and local structural checks do not establish moderation or game acceptance.
 
 The Mod The Sims upload-format guidance does not list MP4, WebM, WebP or WAVE
 among its supported image/archive inputs. A selected unsupported media item is
@@ -178,6 +241,8 @@ to images and motion outputs, not private edit receipts or soundtrack caches.
 Sharing checks approval against the locked run manifest, not an `approved`
 boolean in imported request JSON. The native interface prepares a new selected
 platform pack, copies its caption/credits on request, and opens the platform
-handoff only after the creator clicks. It does not claim authenticated API
-publication. Actual Windows UI/keyboard, audio-device, game-appearance and
-platform-upload acceptance remain separate from source/fixture checks.
+handoff only after the creator clicks. It also exposes explicit household
+download review, token-reference profile load/save and a separate exact-content
+publication preview/action for the three documented APIs. Actual Windows
+UI/keyboard, audio-device, game-appearance and live platform-upload acceptance
+remain separate from source/fixture checks.

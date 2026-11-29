@@ -57,6 +57,13 @@ original authors is implied.
   download music or invoke an external encoder.
 - Creator console cancellation uses `ctrlc` 3.5.3 (MIT OR Apache-2.0).
   The headless renderer uses `pollster` 0.4.0 (MIT) for initialization.
+- Creator household downloads use `zip` 9.9.0 (MIT), with default features
+  disabled and `deflate-flate2-zlib-rs` selected. The flate2/zlib-rs Rust
+  compression implementation preserves native files without an external archiver.
+- Creator Windows HTTPS publication uses `windows-sys` 0.61.2
+  (MIT OR Apache-2.0), Microsoft's Rust bindings to the operating system's
+  WinHTTP service. No HTTP helper executable or bundled TLS/codec C library
+  is introduced by this adapter. Exact transitive identities are in Cargo.lock.
 
 Game and creator resources, private Sims, extracted fonts/atlases, textures,
 meshes, portraits and reference frames are not included or sublicensed. The

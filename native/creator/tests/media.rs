@@ -107,6 +107,40 @@ fn gif_preserves_count_loop_and_cumulative_rational_timing() {
 }
 
 #[test]
+fn gif_derivative_preserves_each_explicit_integer_delay() {
+    let size = Dimensions {
+        width: 16,
+        height: 16,
+    };
+    let fps = FrameRate {
+        numerator: 30,
+        denominator: 1,
+    };
+    let mut writer = GifWriter::new(Vec::new(), size, fps, 4, 100).unwrap();
+    assert!(
+        writer
+            .push_frame_with_delay(0, &pixels(size, 0), 0)
+            .is_err()
+    );
+    let expected = [1u16, 3, 71, 65535];
+    for (index, delay) in expected.into_iter().enumerate() {
+        writer
+            .push_frame_with_delay(index as u32, &pixels(size, index as u32), delay)
+            .unwrap();
+    }
+    let (bytes, receipt) = writer.finish().unwrap();
+    assert_eq!(receipt.frames, 4);
+    let mut reader = gif::DecodeOptions::new()
+        .read_info(Cursor::new(bytes))
+        .unwrap();
+    let mut actual = Vec::new();
+    while let Some(frame) = reader.read_next_frame().unwrap() {
+        actual.push(frame.delay);
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn rejects_missing_duplicate_frames_and_implicit_alpha_loss() {
     let size = Dimensions {
         width: 16,

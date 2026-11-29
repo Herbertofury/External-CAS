@@ -1,8 +1,8 @@
 # Creator Studio services
 
 Native Rust capture planning, deterministic camera timelines, PNG/GIF/H.264/AAC
-encoding, local music edits, resumable publication, exact-file review and share
-packs. The GUI and `external-cas-cli` use these same services. No FFmpeg, Node,
+encoding, local music edits, resumable capture, exact-file review, household
+downloads and explicit API publishing. The GUI and `external-cas-cli` use these same services. No FFmpeg, Node,
 Python, Blender, game process or network account is required by the export engine.
 The app renderer still needs the selected installed game/CC resources and a
 supported graphics adapter to render a real Sim.
@@ -124,9 +124,94 @@ CC are never collected into that media pack.
 Only current image, GIF and video outputs are shareable. Soundtrack masters,
 edit receipts and frame indices remain private even if approved for internal
 review. A new capture is required to change soundtrack masters or source
-settings. Sharing currently prepares reviewed files and a site handoff; an
-authenticated posting client, downloadable Sim/CC archive creation and remote
-publication readback are not implemented.
+settings. Sharing prepares reviewed files and site handoffs. Tumblr, X and
+existing CurseForge projects also support a separate explicit Publish action
+through their documented APIs. Live account acceptance remains a separate gate;
+neither making a pack nor uploading a file implies a public post.
+
+## Household download and publication
+
+### Platform-sized versions
+
+Keep the premium captures as originals, then select the media and choose
+**Prepare platform versions** for Tumblr or X. The shared delivery service
+keeps every frame, exact timing and the edited soundtrack, while fitting the
+selected platform's dimensions and byte budget. It reuses verified lossless
+frames where applicable and otherwise decodes the verified export. It does not
+launch a game or external converter. Unsupported frame-count, frame-rate or
+duration limits are reported explicitly instead of cutting the clip.
+
+Already compatible originals retain their current review. Newly encoded files
+are separate Pending artifacts with their actual dimensions and sizes visible;
+review those exact files before preparing a public pack. PNG/GIF size fitting
+reduces derivative dimensions, and any padding is explicit in the receipt.
+Originals remain at their requested quality. Regenerating an original archives
+its dependent platform versions and their prior approvals too.
+
+```powershell
+external-cas-cli delivery --run 'D:\Captures\MySim-01' --platform x `
+  --artifact '<relative filename from inspect>' --json-progress
+# Review the resulting artifact paths, then use review --approve and share.
+```
+
+The profile applies to individual attachments. X still requires a post selection
+of up to four still images, one GIF or one video; a complete multi-outfit gallery
+cannot be silently squeezed into one post. Captions and credits are never
+truncated. Platform account entitlements and final processing remain authoritative.
+
+### Entire-household ZIP
+
+The household download contains the **entire saved household**, including Sims
+not selected for capture. Native Tray files are copied without edits; unsupported
+data and existing appearance remain intact. The ZIP contains native Tray files
+only. Public installation notes and member checksums accompany it in the share
+pack, outside the archive. CC packages, music, source-project manifests and
+capture paths are excluded. Required CC must be obtained separately. A ZIP is first Pending
+and requires its own approval before attachment or upload.
+
+```powershell
+external-cas-cli download --run 'D:\Captures\MySim-01' --entire-household
+external-cas-cli review --run 'D:\Captures\MySim-01' `
+  --artifact 'downloads/entire-household-tray.zip' --approve
+external-cas-cli share --run 'D:\Captures\MySim-01' --platform tumblr `
+  --out 'D:\SharePacks\MySim-Tumblr-02' --include-household `
+  --title 'My Sim' --caption 'Creator-authored caption'
+
+# Fill the named destination in this template; the file contains a token
+# environment-variable reference, never a token. Keep it outside public packs.
+external-cas-cli publish-profile --platform tumblr > 'D:\CAS\tumblr-profile.json'
+external-cas-cli publish-preview --run 'D:\Captures\MySim-01' `
+  --pack 'D:\SharePacks\MySim-Tumblr-02' --profile 'D:\CAS\tumblr-profile.json'
+
+# After reviewing the exact preview and configuring the authorized token,
+# substitute the fingerprint emitted above. This is the live network action.
+external-cas-cli publish --run 'D:\Captures\MySim-01' `
+  --pack 'D:\SharePacks\MySim-Tumblr-02' --profile 'D:\CAS\tumblr-profile.json' `
+  --fingerprint '<reviewed preview SHA256>' --confirm
+```
+
+Profiles contain a Tumblr short blog name, an expected numeric X account ID,
+or an existing CurseForge project ID with game-version IDs and release type.
+The only credential references are `EXTERNAL_CAS_TUMBLR_TOKEN`,
+`EXTERNAL_CAS_X_TOKEN` and `EXTERNAL_CAS_CURSEFORGE_TOKEN`. Tokens must already be
+authorized for the selected service. Account registration, OAuth consent and
+automatic token renewal are not performed by this checkpoint.
+
+Publication rechecks the current Approved files and exact preview fingerprint,
+then snapshots their bytes before upload. Native Windows HTTPS uses WinHTTP
+through Rust bindings; no command-line HTTP helper, browser engine or C codec
+is added. Other hosts can create and review packs but have no live transport.
+Finite streaming uploads support cancellation. Private journals record intent,
+remote IDs and actual outcome. Confirmed operations are not sent twice;
+ambiguous operations remain Uncertain and need remote reconciliation. CLI
+success requires `complete: true`; partial uploads do not return success.
+
+Tumblr and X post the reviewed media, not the ZIP. CurseForge uploads the
+separately approved household ZIP to the selected existing project; approval
+and public availability still depend on the service. LoversLab and Mod The Sims
+retain the complete reviewed files, caption and optional household ZIP for their
+guided upload workflows. No supported public posting API has been verified for
+those two sites.
 
 ## Module ownership and invariants
 
@@ -138,8 +223,11 @@ publication readback are not implemented.
 | `media` | Streaming PNG/GIF/H.264/AAC/MP4; explicit color, alpha, geometry and time |
 | `audio` | Local decode, trim, resample, loop, fade, sample-peak guard and waveform/onset suggestions |
 | `preview` | Bounded native GIF/H.264 playback with exact timestamps, seeking and verified source identity |
+| `delivery` | Explicit platform-sized PNG/GIF/MP4 versions, original frame/time/audio preservation, new review and dependent invalidation |
 | `store` | Single-writer lock, atomic publication, crash journal, hashes and review/history |
 | `share` | Current approval checks, public-only packs, credits and truthful platform handoff |
+| `download` | Explicit entire-household native Tray ZIP, parser/hash readback, separate approval and public attachment |
+| `publish` | Token-reference profiles, exact destination/content preview, official API requests, finite transport and durable outcome journals |
 
 The renderer adapter lives in `native/app/src/creator_render.rs` and reuses the
 app's actual native character preparation, skin binding and viewport. It does

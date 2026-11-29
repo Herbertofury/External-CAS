@@ -157,6 +157,12 @@ cinematic outfit cuts and a combined Sim film. Local music editing supplies
 exact-duration AAC soundtracks and float WAVE masters. Capture runs support
 cancel/resume, byte-verified review, selective regeneration with history, and
 approved-media share packs for Tumblr, X, CurseForge, LoversLab and Mod The Sims.
+Explicit Tumblr/X platform versions preserve the premium originals and receive
+their own exact-file review before sharing.
+An explicit whole-household Tray ZIP has its own review and optional pack
+attachment. Tumblr/X posting and existing CurseForge project uploads use native
+API clients with exact-content preview, token-reference profiles and durable
+outcome receipts; LoversLab/Mod The Sims retain guided upload handoffs.
 
 The native Creator Studio screen and `external-cas-cli.exe` use the same service.
 See [commands and output behavior](native/creator/README.md),
