@@ -149,6 +149,10 @@ upstream provenance remain applicable. See [LICENSE](LICENSE) and
 [native notices](native/THIRD_PARTY_NOTICES.md). Do not publish private captures,
 catalogs, extracted resources or source packages in issues or pull requests.
 
+## Planned Creator Studio
+
+Owner-requested automatic per-outfit and occult-form premium stills, standing and 360-degree GIFs/videos, cinematic outfit cuts, music/beat editing, review and platform-ready share packs. See the [Creator Studio requirements, Rust technology shortlist, and acceptance backlog](docs/CREATOR_STUDIO.md). A read-only Tray capture planner is the first source checkpoint; media rendering, encoding, native review and publishing are not yet implemented or accepted.
+
 ## Planned photo-to-Sim creation
 
 Owner-requested 2026-11-19: select a face photo, full-body photo or both to propose an editable Sims 4 likeness, with optional extra views and manual correction. See the [source-backed technology shortlist, milestones and acceptance backlog](docs/PHOTO_TO_SIM_GOAL.md). Start with fitting verified Sims morph controls and suitable presets/sliders, skins, hair and outfits. Compare installed CC and optional mod-database recommendations with exact provenance, dependencies and compatibility uncertainty; ask for missing CC rather than downloading it automatically. Generic generated meshes are not game-ready Sims. Local-first portable data, consent, licensing, uncertainty and preservation are required. **Goal only, not implemented or game-accepted; existing full-CAS gates remain open.**
