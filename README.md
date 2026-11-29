@@ -149,6 +149,31 @@ upstream provenance remain applicable. See [LICENSE](LICENSE) and
 [native notices](native/THIRD_PARTY_NOTICES.md). Do not publish private captures,
 catalogs, extracted resources or source packages in issues or pull requests.
 
+## Creator Studio
+
+Native Rust services now cover every stored outfit/form inventory, windowless
+viewport capture, lossless PNG stills/frame masters, standing and 360° GIF/MP4,
+cinematic outfit cuts and a combined Sim film. Local music editing supplies
+exact-duration AAC soundtracks and float WAVE masters. Capture runs support
+cancel/resume, byte-verified review, selective regeneration with history, and
+approved-media share packs for Tumblr, X, CurseForge, LoversLab and Mod The Sims.
+Explicit Tumblr/X platform versions preserve the premium originals and receive
+their own exact-file review before sharing.
+An explicit whole-household Tray ZIP has its own review and optional pack
+attachment. Tumblr/X posting and existing CurseForge project uploads use native
+API clients with exact-content preview, token-reference profiles and durable
+outcome receipts; LoversLab/Mod The Sims retain guided upload handoffs.
+
+The native Creator Studio screen and `external-cas-cli.exe` use the same service.
+See [commands and output behavior](native/creator/README.md),
+[current Rust technology decisions](docs/CREATOR_STUDIO_RESEARCH.md),
+[executed validation and remaining gates](docs/CREATOR_STUDIO_VALIDATION.md),
+[music/sharing boundaries](docs/CREATOR_STUDIO_SHARING.md) and
+[the full goal/acceptance backlog](docs/CREATOR_STUDIO.md).
+This remains a development source checkpoint: the existing complete native
+appearance gates are still open, preview capture is explicit, and a prepared
+share pack is not an authenticated remote post or a qualified release.
+
 ## Planned photo-to-Sim creation
 
 Owner-requested 2026-11-19: select a face photo, full-body photo or both to propose an editable Sims 4 likeness, with optional extra views and manual correction. See the [source-backed technology shortlist, milestones and acceptance backlog](docs/PHOTO_TO_SIM_GOAL.md). Start with fitting verified Sims morph controls and suitable presets/sliders, skins, hair and outfits. Compare installed CC and optional mod-database recommendations with exact provenance, dependencies and compatibility uncertainty; ask for missing CC rather than downloading it automatically. Generic generated meshes are not game-ready Sims. Local-first portable data, consent, licensing, uncertainty and preservation are required. **Goal only, not implemented or game-accepted; existing full-CAS gates remain open.**

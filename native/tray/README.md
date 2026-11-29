@@ -56,6 +56,10 @@ or game-qualified edited native Tray exports. Portrait files remain opaque; no e
 portrait or alpha-mask decode is claimed. Native editing and game acceptance
 remain unqualified.
 
+## Creator Studio capture planning
+
+`ProjectDraft::creator_capture_plan(sim_id)` and `plan_creator_captures` enumerate every stored base/occult outfit and return twelve deterministic per-look media job paths, preserving native indices, IDs and hashes. Empty forms are explicit, unknown category IDs are retained and duplicate/stale inputs are refused. `turntable_phase` supplies a nonduplicating orbit frame phase. This is read-only planning; no image/video generation, full runtime-form coverage or game acceptance is claimed. See [Creator Studio](../../docs/CREATOR_STUDIO.md). New fixture tests are pending locked Windows CI.
+
 ## Validation recorded 12 November 2026
 
 `cargo test -p external-cas-tray --offline --jobs 2` passed 26 tests covering

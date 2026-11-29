@@ -32,6 +32,27 @@ jobs:
         run: cargo test --workspace --locked --jobs 2
       - name: Build native application
         run: cargo build -p external-cas --locked --jobs 2
+      - name: Exercise Creator Studio console commands without a window
+        shell: pwsh
+        run: |
+          $defaults = & .\target\debug\external-cas-cli.exe defaults | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $defaults.fps.numerator -ne 60 -or -not $defaults.keep_frame_masters) { throw 'Creator settings command failed' }
+          $platforms = & .\target\debug\external-cas-cli.exe platforms | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $platforms.Count -ne 5) { throw 'Creator platform command failed' }
+          $doctor = & .\target\debug\external-cas-cli.exe doctor | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $doctor.external_encoder_process_required -ne $false) { throw 'Creator offline codec command failed' }
+          $profile = & .\target\debug\external-cas-cli.exe publish-profile --platform tumblr | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $profile.token_env -ne 'EXTERNAL_CAS_TUMBLR_TOKEN') { throw 'Creator token-reference profile command failed' }
+          & .\target\debug\external-cas-cli.exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'Creator console help failed' }
+      - name: Exercise complete Creator console fixture workflows
+        shell: pwsh
+        run: |
+          $env:EXTERNAL_CAS_CLI = (Resolve-Path .\target\debug\external-cas-cli.exe).Path
+          cargo test -p external-cas-creator --test capture_workflow native_cli_ --locked -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Creator console capture/share fixture workflow failed' }
+          cargo test -p external-cas-creator --test cli_publication --locked -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Creator console download/publish preflight fixture workflow failed' }
       - name: Validate publication boundary
         shell: pwsh
         run: |

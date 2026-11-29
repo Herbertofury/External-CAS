@@ -19,6 +19,8 @@ pub use draft::{
     ColorShiftStorage, MissingColorShiftPolicy, OutfitColorShift, OutfitSlot, ProjectDraft,
     COLOR_SHIFT_SCHEMA_EVIDENCE_ID, DRAFT_SCHEMA_EVIDENCE_ID,
 };
+mod creator_capture;
+pub use creator_capture::{plan_creator_captures, turntable_phase, CaptureJob, CaptureKind, CreatorCapturePlan, EmptyCaptureForm, LookCapturePlan};
 mod appearance;
 pub use appearance::{
     AppearanceForm, AppearanceModifier, FacialCustomization, GeneticAppearance, GeneticPart,
