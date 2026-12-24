@@ -379,6 +379,14 @@ impl Clip {
                 original_region: 0..0,
             });
         }
+        // Known frame records cannot occupy any declared structural bytes.
+        // Ranges are exact validated table lengths and UTF-8 strings including NUL.
+        let structural_regions = [
+            channel_offset..channel_offset + channel_count * 20,
+            palette_offset..palette_offset + palette_count * 4,
+            name_offset..name_offset + name.len() + 1,
+            asset_offset..asset_offset + source_asset_name.len() + 1,
+        ];
         // Retain opaque channel data without inferring unknown record widths.
         let mut boundaries = channels
             .iter()
@@ -401,7 +409,7 @@ impl Clip {
                 .find(|v| *v > begin)
                 .unwrap_or(bytes.len());
             channel.original_region = codec_base + begin..codec_base + end;
-            decode_channel(channel, bytes, &palette, layout)?;
+            decode_channel(channel, bytes, &palette, layout, &structural_regions)?;
         }
         out.codec = Some(ClipCodec {
             version,
@@ -654,6 +662,7 @@ fn decode_channel(
     bytes: &[u8],
     palette: &[f32],
     layout: FrameLayout,
+    structural_regions: &[std::ops::Range<usize>],
 ) -> Result<()> {
     let type_id = channel.type_id;
     let kind = if layout == FrameLayout::StudioExplicit {
@@ -701,6 +710,12 @@ fn decode_channel(
     // must not consume bytes past the next distinct recorded codec region.
     if frame_bytes > channel.original_region.len() {
         return Err(invalid(begin, "channel frame extent exceeds its stored region"));
+    }
+    let end = begin + frame_bytes;
+    if frame_bytes != 0 && structural_regions.iter().any(|region| {
+        region.start < region.end && begin < region.end && region.start < end
+    }) {
+        return Err(invalid(begin, "channel frame extent overlaps codec structural data"));
     }
     r.at = begin;
     let mut failed = false;
