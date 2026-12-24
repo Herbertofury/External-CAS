@@ -202,6 +202,85 @@ fn shared_offsets_empty_eof_and_opaque_channels_keep_their_regions() {
     assert_eq!(parsed.original, raw);
 }
 
+#[test]
+fn known_nonempty_channel_cannot_decode_codec_structural_bytes_as_frames() {
+    // Each declared structural region is valid and the real frame remains in
+    // the byte stream. Only the channel data offset is redirected.
+    let seed = clip_bytes(&[translation(100, &[(0, 0, 0)])], false);
+    let codec = seed.windows(8).position(|w| w == b"_pilC3S_").unwrap();
+    let mut cases = Vec::new();
+    for (label, offset) in [("directory start", 48u32), ("directory interior", 52u32)] {
+        let mut raw = seed.clone();
+        raw[codec + 48..codec + 52].copy_from_slice(&offset.to_le_bytes());
+        cases.push((label, raw));
+    }
+    // A two-float palette is a genuine eight-byte structural range at 72.
+    let mut palette = seed.clone();
+    palette.splice(codec + 72..codec + 72, [0u8; 8]);
+    let codec_size = (palette.len() - codec) as u32;
+    palette[codec - 4..codec].copy_from_slice(&codec_size.to_le_bytes());
+    palette[codec + 28..codec + 32].copy_from_slice(&2u32.to_le_bytes());
+    palette[codec + 48..codec + 52].copy_from_slice(&80u32.to_le_bytes());
+    assert!(Clip::parse(&palette, FrameLayout::Conservative).is_ok());
+    palette[codec + 48..codec + 52].copy_from_slice(&72u32.to_le_bytes());
+    cases.push(("palette", palette));
+
+    // Stretch each independent UTF-8 codec string to nine bytes including NUL.
+    let mut name = seed.clone();
+    name.splice(codec + 68..codec + 70, *b"abcdefgh\0");
+    let codec_size = (name.len() - codec) as u32;
+    name[codec - 4..codec].copy_from_slice(&codec_size.to_le_bytes());
+    name[codec + 36..codec + 40].copy_from_slice(&79u32.to_le_bytes());
+    name[codec + 44..codec + 48].copy_from_slice(&77u32.to_le_bytes());
+    name[codec + 48..codec + 52].copy_from_slice(&79u32.to_le_bytes());
+    assert!(Clip::parse(&name, FrameLayout::Conservative).is_ok());
+    name[codec + 48..codec + 52].copy_from_slice(&68u32.to_le_bytes());
+    cases.push(("codec name", name));
+
+    let mut asset = seed.clone();
+    asset.splice(codec + 70..codec + 72, *b"abcdefgh\0");
+    let codec_size = (asset.len() - codec) as u32;
+    asset[codec - 4..codec].copy_from_slice(&codec_size.to_le_bytes());
+    asset[codec + 36..codec + 40].copy_from_slice(&79u32.to_le_bytes());
+    asset[codec + 48..codec + 52].copy_from_slice(&79u32.to_le_bytes());
+    assert!(Clip::parse(&asset, FrameLayout::Conservative).is_ok());
+    asset[codec + 48..codec + 52].copy_from_slice(&70u32.to_le_bytes());
+    cases.push(("source asset name", asset));
+
+    // Evaluate every case even when the baseline accepts several bad offsets.
+    let mut unexpected = Vec::new();
+    for (label, raw) in cases {
+        match Clip::parse(&raw, FrameLayout::Conservative) {
+            Err(AnimationError::Invalid { reason: "channel frame extent overlaps codec structural data", .. }) => {}
+            Ok(_) => unexpected.push(format!("{label}: accepted structural bytes as frames")),
+            Err(error) => unexpected.push(format!("{label}: unexpected error {error:?}")),
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+#[test]
+fn structural_pointer_with_no_known_frames_remains_preserved() {
+    let mut seed = clip_bytes(&[translation(100, &[(0, 0, 0)])], false);
+    let codec = seed.windows(8).position(|w| w == b"_pilC3S_").unwrap();
+    seed[codec + 48..codec + 52].copy_from_slice(&48u32.to_le_bytes());
+    for (count, kind, expected) in [
+        (0u16, 18u8, ChannelSupport::Empty),
+        (1, 255, ChannelSupport::UnsupportedEncoding),
+        (1, 3, ChannelSupport::AmbiguousLayout),
+    ] {
+        let mut raw = seed.clone();
+        raw[codec + 64..codec + 66].copy_from_slice(&count.to_le_bytes());
+        raw[codec + 66] = kind;
+        let parsed = Clip::parse(&raw, FrameLayout::Conservative).unwrap();
+        let channel = &parsed.codec.as_ref().unwrap().channels[0];
+        assert_eq!(channel.support, expected);
+        assert!(channel.frames.is_empty());
+        assert_eq!(parsed.original, raw);
+    }
+}
+
+
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 2e-6, "{a} != {b}");
 }
