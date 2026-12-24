@@ -693,9 +693,15 @@ fn decode_channel(
     };
     let stride = 4 + payload;
     let begin = channel.data_offset as usize;
+    let frame_bytes = channel.frame_count as usize * stride;
     let mut r = Reader::new(bytes);
     r.at = begin;
-    r.take(channel.frame_count as usize * stride)?;
+    r.take(frame_bytes)?; // Preserve existing whole-codec truncation diagnostics.
+    // A known-width channel may alias another channel's start, but its frames
+    // must not consume bytes past the next distinct recorded codec region.
+    if frame_bytes > channel.original_region.len() {
+        return Err(invalid(begin, "channel frame extent exceeds its stored region"));
+    }
     r.at = begin;
     let mut failed = false;
     for _ in 0..channel.frame_count {
