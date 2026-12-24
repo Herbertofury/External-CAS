@@ -157,6 +157,51 @@ fn every_current_v18_prefix_rejects_and_unknown_versions_remain_opaque(){
     let raw=current_clip_bytes(true);for n in 0..raw.len(){assert!(Clip::parse(&raw[..n],FrameLayout::Conservative).is_err(),"prefix {n}");}
     for version in [15u32,16,17,19]{let mut raw=raw.clone();raw[..4].copy_from_slice(&version.to_le_bytes());let parsed=Clip::parse(&raw,FrameLayout::Conservative).unwrap();assert_eq!(parsed.original,raw);assert!(parsed.metadata.is_none());assert!(parsed.codec.is_none());}
 }
+#[test]
+fn known_channel_cannot_consume_frames_from_next_distinct_region() {
+    let mut raw = clip_bytes(&[
+        translation(100, &[(0, 0, 0)]),
+        translation(200, &[(1, 0, 1023)]),
+    ], false);
+    let codec = raw.windows(8).position(|w| w == b"_pilC3S_").unwrap();
+    let first = u32::from_le_bytes(raw[codec + 48..codec + 52].try_into().unwrap());
+    let second = u32::from_le_bytes(raw[codec + 68..codec + 72].try_into().unwrap());
+    assert_eq!(second - first, 8);
+    // Expand first channel's declared count into the next channel's valid,
+    // monotonically increasing frame. The old whole-codec check accepted it.
+    raw[codec + 64..codec + 66].copy_from_slice(&2u16.to_le_bytes());
+    assert!(matches!(
+        Clip::parse(&raw, FrameLayout::Conservative),
+        Err(AnimationError::Invalid { reason: "channel frame extent exceeds its stored region", .. })
+    ));
+}
+
+#[test]
+fn shared_offsets_empty_eof_and_opaque_channels_keep_their_regions() {
+    let mut opaque = translation(300, &[(2, 0, 0)]);
+    opaque.kind = 255;
+    let mut raw = clip_bytes(&[
+        translation(100, &[(0, 0, 0)]),
+        translation(200, &[(1, 0, 1023)]),
+        opaque,
+        translation(400, &[]),
+    ], false);
+    let codec = raw.windows(8).position(|w| w == b"_pilC3S_").unwrap();
+    let first = raw[codec + 48..codec + 52].to_vec();
+    raw[codec + 68..codec + 72].copy_from_slice(&first);
+    let parsed = Clip::parse(&raw, FrameLayout::Conservative).unwrap();
+    let channels = &parsed.codec.as_ref().unwrap().channels;
+    assert_eq!(channels[0].original_region, channels[1].original_region);
+    assert_eq!(channels[0].frames[0].encoded, channels[1].frames[0].encoded);
+    assert_eq!(channels[0].support, ChannelSupport::Decoded);
+    assert_eq!(channels[1].support, ChannelSupport::Decoded);
+    assert_eq!(channels[2].support, ChannelSupport::UnsupportedEncoding);
+    assert_eq!(channels[2].original_region.len(), 8);
+    assert_eq!(channels[3].support, ChannelSupport::Empty);
+    assert_eq!(channels[3].original_region, raw.len()..raw.len());
+    assert_eq!(parsed.original, raw);
+}
+
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 2e-6, "{a} != {b}");
 }
