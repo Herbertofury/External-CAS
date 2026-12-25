@@ -35,6 +35,36 @@ original authors is implied.
 - The pinned `tempfile` 3.27.0 dependency (MIT OR Apache-2.0) is used
   in the viewport capture writer for same-directory, no-replace output.
 
+- Creator Studio media uses image-rs `png` 0.18.1 and `gif` 0.14.2
+  (MIT OR Apache-2.0), `imagequant` 4.4.1 (GPL-3.0-or-later),
+  OxideAV `oxideav-core` 0.1.43 / `oxideav-h264` 0.1.12 /
+  `oxideav-aac` 0.1.7 (MIT), and `mp4` 0.14.0 (MIT).
+  The application implements its own bounded adapter for published encoder
+  macroblock display cropping, integer MP4 timing, AAC presentation edits and
+  explicit color metadata. Exact crate checksums are in Cargo.lock.
+- Creator Studio local music uses Symphonia 0.6.1 (MPL-2.0), Rubato 5.1.0
+  and audioadapter-buffers 5.1.0 (MIT), and Hound 3.5.1 (Apache-2.0).
+  No music or game/creator content is bundled. The independent FFmpeg test
+  oracle is not a product runtime dependency or redistributed encoder.
+- Creator Studio native Windows playback uses Rodio 0.23.0
+  (MIT OR Apache-2.0), with its `playback` feature and default decoder features
+  disabled, and CPAL 0.18.2 (Apache-2.0) for the operating system audio device.
+  Rodio's source is copyright The Rodio Project Contributors. Exact upstream
+  license declarations are retained at
+  <https://docs.rs/crate/rodio/0.23.0/source/Cargo.toml> and
+  <https://docs.rs/crate/cpal/0.18.2/source/Cargo.toml>.
+  The application supplies already edited PCM; these dependencies do not
+  download music or invoke an external encoder.
+- Creator console cancellation uses `ctrlc` 3.5.3 (MIT OR Apache-2.0).
+  The headless renderer uses `pollster` 0.4.0 (MIT) for initialization.
+- Creator household downloads use `zip` 9.9.0 (MIT), with default features
+  disabled and `deflate-flate2-zlib-rs` selected. The flate2/zlib-rs Rust
+  compression implementation preserves native files without an external archiver.
+- Creator Windows HTTPS publication uses `windows-sys` 0.61.2
+  (MIT OR Apache-2.0), Microsoft's Rust bindings to the operating system's
+  WinHTTP service. No HTTP helper executable or bundled TLS/codec C library
+  is introduced by this adapter. Exact transitive identities are in Cargo.lock.
+
 Game and creator resources, private Sims, extracted fonts/atlases, textures,
 meshes, portraits and reference frames are not included or sublicensed. The
 application reads authorized installed content locally and retains exact source

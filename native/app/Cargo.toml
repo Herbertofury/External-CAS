@@ -4,6 +4,17 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
+autobins = false
+default-run = "external-cas"
+
+[[bin]]
+name = "external-cas"
+path = "src/gui_main.rs"
+
+[[bin]]
+name = "external-cas-cli"
+path = "src/cli_main.rs"
+test = false
 
 [dependencies]
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu"] }
@@ -12,7 +23,7 @@ bytemuck = { version = "=1.25.2", features = ["derive"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "dds"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "dds", "gif"] }
 rfd = "=0.16.0"
 external-cas-assets = { path = "../assets" }
 external-cas-tray = { path = "../tray" }
@@ -25,3 +36,9 @@ external-cas-material = { path = "../material" }
 external-cas-room = { path = "../room" }
 external-cas-character = { path = "../character" }
 external-cas-source-ui = { path = "../source_ui" }
+external-cas-creator = { path = "../creator" }
+pollster = "=0.4.0"
+ctrlc = { version = "=3.5.3", features = ["termination"] }
+
+[target.'cfg(windows)'.dependencies]
+rodio = { version = "=0.23.0", default-features = false, features = ["playback"] }

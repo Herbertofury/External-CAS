@@ -101,7 +101,7 @@ pub const IDENTITY: [[f32; 4]; 4] = [
     [0., 0., 0., 1.],
 ];
 impl Camera {
-    fn matrix(&self, aspect: f32) -> Result<[[f32; 4]; 4], String> {
+    pub(super) fn matrix(&self, aspect: f32) -> Result<[[f32; 4]; 4], String> {
         if self.source_cas {
             use external_cas_scene::cas_camera::*;
             return source_cas_camera_frame(
@@ -211,12 +211,15 @@ pub struct Viewport {
     model_pivot: [f32; 3],
     pub rendered_frames: u64,
     pub framing_offset: f32,
+    capture_buffer: Option<(wgpu::Buffer, u64)>,
+    presentable: bool,
 }
 
 fn target(
     device: &wgpu::Device,
     size: [u32; 2],
     depth: bool,
+    presentable: bool,
 ) -> (wgpu::TextureView, Option<wgpu::TextureView>) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(if depth { "CAS depth" } else { "CAS viewport" }),
@@ -239,7 +242,7 @@ fn target(
             } else {
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC
             },
-        view_formats: if depth {
+        view_formats: if depth || !presentable {
             &[]
         } else {
             &[wgpu::TextureFormat::Rgba8Unorm]
@@ -249,7 +252,7 @@ fn target(
     // egui samples user textures as gamma-encoded bytes. Render in linear light
     // through the sRGB view, then present the stored bytes through an UNORM view.
     // Registering the sRGB view would decode them a second time and darken colors.
-    let ui = if depth {
+    let ui = if depth || !presentable {
         None
     } else {
         Some(texture.create_view(&wgpu::TextureViewDescriptor {
@@ -269,6 +272,17 @@ impl Viewport {
     }
 
     pub fn new(state: RenderState) -> Self {
+        Self::new_inner(state, true)
+    }
+
+    /// The same GPU scene pipelines without egui texture presentation. This
+    /// avoids requesting sRGB/UNORM view reinterpretation merely to read pixels
+    /// on a headless adapter that supports rendering but not that UI feature.
+    pub fn new_offscreen(state: RenderState) -> Self {
+        Self::new_inner(state, false)
+    }
+
+    fn new_inner(state: RenderState, presentable: bool) -> Self {
         let device = &state.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("External CAS material"),
@@ -546,14 +560,18 @@ impl Viewport {
             cache: None,
         });
         let size = [64, 64];
-        let (color, ui_color) = target(device, size, false);
-        let ui_color = ui_color.expect("color target has a presentation view");
-        let depth = target(device, size, true).0;
-        let texture_id = state.renderer.write().register_native_texture(
-            device,
-            &ui_color,
-            wgpu::FilterMode::Linear,
-        );
+        let (color, ui_color) = target(device, size, false, presentable);
+        let ui_color = ui_color.unwrap_or_else(|| color.clone());
+        let depth = target(device, size, true, false).0;
+        let texture_id = if presentable {
+            state.renderer.write().register_native_texture(
+                device,
+                &ui_color,
+                wgpu::FilterMode::Linear,
+            )
+        } else {
+            egui::TextureId::Managed(0)
+        };
         Self {
             state,
             pipeline,
@@ -578,6 +596,8 @@ impl Viewport {
             model_pivot: [0.; 3],
             rendered_frames: 0,
             framing_offset: 0.,
+            capture_buffer: None,
+            presentable,
         }
     }
 
@@ -982,21 +1002,27 @@ impl Viewport {
     pub fn render(&mut self, size: [u32; 2]) -> Result<(), String> {
         let limit = self.state.device.limits().max_texture_dimension_2d;
         let size = size.map(|n| n.clamp(1, limit));
+        self.render_scene(size, false)
+    }
+
+    fn render_scene(&mut self, size: [u32; 2], transparent: bool) -> Result<(), String> {
         if size != self.size {
             self.size = size;
-            let (color, ui_color) = target(&self.state.device, size, false);
+            let (color, ui_color) = target(&self.state.device, size, false, self.presentable);
             self.color = color;
-            self.ui_color = ui_color.expect("color target has a presentation view");
-            self.depth = target(&self.state.device, size, true).0;
-            self.state
-                .renderer
-                .write()
-                .update_egui_texture_from_wgpu_texture(
-                    &self.state.device,
-                    &self.ui_color,
-                    wgpu::FilterMode::Linear,
-                    self.texture_id,
-                );
+            self.ui_color = ui_color.unwrap_or_else(|| self.color.clone());
+            self.depth = target(&self.state.device, size, true, false).0;
+            if self.presentable {
+                self.state
+                    .renderer
+                    .write()
+                    .update_egui_texture_from_wgpu_texture(
+                        &self.state.device,
+                        &self.ui_color,
+                        wgpu::FilterMode::Linear,
+                        self.texture_id,
+                    );
+            }
         }
         let mut matrix = self.camera.matrix(size[0] as f32 / size[1] as f32)?;
         for column in &mut matrix {
@@ -1023,11 +1049,15 @@ impl Viewport {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.105,
-                            g: 0.117,
-                            b: 0.124,
-                            a: 1.,
+                        load: wgpu::LoadOp::Clear(if transparent {
+                            wgpu::Color::TRANSPARENT
+                        } else {
+                            wgpu::Color {
+                                r: 0.105,
+                                g: 0.117,
+                                b: 0.124,
+                                a: 1.,
+                            }
                         }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -1042,7 +1072,9 @@ impl Viewport {
                 }),
                 ..Default::default()
             });
-            if self.room_parts.is_empty() {
+            if transparent {
+                // Exact transparent render target: omit the room and backdrop.
+            } else if self.room_parts.is_empty() {
                 pass.set_pipeline(&self.room_pipeline);
                 pass.draw(0..3, 0..1);
             } else {
@@ -1083,10 +1115,178 @@ impl Viewport {
         self.rendered_frames += 1;
         Ok(())
     }
+
+    /// Capture the same native viewport without a window or real-time pacing.
+    /// Exact requested dimensions are mandatory; unsupported sizes fail instead
+    /// of being silently clamped to a smaller output.
+    pub fn capture_rgba(
+        &mut self,
+        size: [u32; 2],
+        transparent: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        use std::sync::atomic::Ordering;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Creator capture canceled".into());
+        }
+        let limit = self.state.device.limits().max_texture_dimension_2d;
+        if size.iter().any(|&n| n == 0 || n > limit) {
+            return Err(format!(
+                "Requested capture {size:?} exceeds the GPU's exact-size range 1..={limit}; resolution was not reduced"
+            ));
+        }
+        let (row_bytes, padded_row, buffer_size) = capture_layout(size)?;
+        if buffer_size > self.state.device.limits().max_buffer_size {
+            return Err("Requested capture exceeds the GPU readback buffer limit; resolution was not reduced".into());
+        }
+        if self
+            .capture_buffer
+            .as_ref()
+            .is_none_or(|(_, n)| *n != buffer_size)
+        {
+            self.capture_buffer = Some((
+                self.state.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Creator Studio reusable readback"),
+                    size: buffer_size,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+                buffer_size,
+            ));
+        }
+        self.render_scene(size, transparent)?;
+        let buffer = &self
+            .capture_buffer
+            .as_ref()
+            .expect("capture buffer was allocated")
+            .0;
+        let mut commands =
+            self.state
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Creator Studio offscreen readback"),
+                });
+        commands.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: self.color.texture(),
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: Some(size[1]),
+                },
+            },
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission = self.state.queue.submit([commands.finish()]);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        if let Err(error) = self.state.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(30)),
+        }) {
+            buffer.unmap();
+            return Err(format!("GPU readback did not complete: {error}"));
+        }
+        let mapped = rx
+            .try_recv()
+            .map_err(|e| format!("GPU did not publish the readback callback: {e}"))
+            .and_then(|result| result.map_err(|e| format!("GPU readback mapping failed: {e}")));
+        if let Err(error) = mapped {
+            buffer.unmap();
+            return Err(error);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            buffer.unmap();
+            return Err("Creator capture canceled".into());
+        }
+        let mapped = match buffer.slice(..).get_mapped_range() {
+            Ok(view) => view,
+            Err(error) => {
+                buffer.unmap();
+                return Err(format!("GPU readback range is unavailable: {error}"));
+            }
+        };
+        let mut rgba = Vec::with_capacity(row_bytes as usize * size[1] as usize);
+        for row in mapped
+            .chunks_exact(padded_row as usize)
+            .take(size[1] as usize)
+        {
+            rgba.extend_from_slice(&row[..row_bytes as usize]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        if transparent {
+            unpremultiply_srgb(&mut rgba);
+        }
+        Ok(rgba)
+    }
+}
+
+fn capture_layout(size: [u32; 2]) -> Result<(u32, u32, u64), String> {
+    if size.contains(&0) {
+        return Err("Capture dimensions must be nonzero".into());
+    }
+    let row = size[0].checked_mul(4).ok_or("Capture row size overflow")?;
+    let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded = row
+        .checked_add(alignment - 1)
+        .ok_or("Capture row padding overflow")?
+        / alignment
+        * alignment;
+    let bytes = u64::from(padded)
+        .checked_mul(u64::from(size[1]))
+        .ok_or("Capture buffer size overflow")?;
+    usize::try_from(bytes).map_err(|_| "Capture exceeds this process address space")?;
+    Ok((row, padded, bytes))
+}
+
+/// Blend results are linear premultiplied colors stored as sRGB bytes. Recover
+/// straight-alpha pixels in linear light to avoid dark PNG/GIF edges.
+fn unpremultiply_srgb(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        match pixel[3] {
+            0 => pixel[..3].fill(0),
+            255 => {}
+            alpha => {
+                let alpha = alpha as f32 / 255.;
+                for channel in &mut pixel[..3] {
+                    let encoded = *channel as f32 / 255.;
+                    let linear = if encoded <= 0.04045 {
+                        encoded / 12.92
+                    } else {
+                        ((encoded + 0.055) / 1.055).powf(2.4)
+                    };
+                    let straight = (linear / alpha).clamp(0., 1.);
+                    let encoded = if straight <= 0.0031308 {
+                        12.92 * straight
+                    } else {
+                        1.055 * straight.powf(1. / 2.4) - 0.055
+                    };
+                    *channel = (encoded * 255.).round() as u8;
+                }
+            }
+        }
+    }
 }
 impl Drop for Viewport {
     fn drop(&mut self) {
-        self.state.renderer.write().free_texture(&self.texture_id);
+        if self.presentable {
+            self.state.renderer.write().free_texture(&self.texture_id);
+        }
     }
 }
 
@@ -1095,12 +1295,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capture_rows_are_padded_without_changing_requested_pixels() {
+        assert_eq!(capture_layout([67, 41]).unwrap(), (268, 512, 20_992));
+        assert_eq!(capture_layout([64, 2]).unwrap(), (256, 256, 512));
+        assert!(capture_layout([0, 12]).is_err());
+        assert!(capture_layout([u32::MAX, 1]).is_err());
+    }
+
+    #[test]
+    fn transparent_readback_unpremultiplies_in_linear_light() {
+        let mut pixels = [188, 188, 188, 128, 20, 40, 60, 0, 12, 34, 56, 255];
+        unpremultiply_srgb(&mut pixels);
+        assert_eq!(&pixels[..4], &[255, 255, 255, 128]);
+        assert_eq!(&pixels[4..8], &[0, 0, 0, 0]);
+        assert_eq!(&pixels[8..], &[12, 34, 56, 255]);
+    }
+
+    #[test]
     fn wardrobe_yaw_keeps_the_off_origin_pivot_fixed() {
         let mut camera = Camera::default();
         camera.frame([24., -1., 4.], [26., 1., 6.]);
         let pivot = camera.target;
         let homogeneous = [pivot[0], pivot[1], pivot[2], 1.];
-        for yaw in [0., 0.4, std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2] {
+        for yaw in [
+            0.,
+            0.4,
+            std::f32::consts::FRAC_PI_2,
+            -std::f32::consts::FRAC_PI_2,
+        ] {
             let matrix = appearance_matrix(yaw, pivot);
             let resulting: [f32; 4] =
                 std::array::from_fn(|r| (0..4).map(|c| matrix[c][r] * homogeneous[c]).sum());

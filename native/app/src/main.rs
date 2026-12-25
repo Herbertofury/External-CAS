@@ -1,7 +1,10 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod cas_ui;
 mod character_view;
 mod color_controls;
+mod creator_render;
+mod creator_cli;
+mod creator_ui;
+mod creator_playback;
 mod gallery;
 mod library;
 mod persistence;
@@ -320,6 +323,11 @@ mod startup_storage_tests {
 }
 
 fn main() -> eframe::Result {
+    let mut arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if CLI_ONLY || arguments.first().is_some_and(|s|s=="creator") {
+        if arguments.first().is_some_and(|s|s=="creator") {arguments.remove(0);}
+        std::process::exit(creator_cli::main_args(arguments));
+    }
     let startup = match Startup::parse() {
         Ok(s) => s,
         Err(e) => {
@@ -354,6 +362,7 @@ enum Tab {
     Sims,
     Poses,
     Project,
+    Creator,
 }
 impl Tab {
     fn name(self) -> &'static str {
@@ -362,6 +371,7 @@ impl Tab {
             Self::Sims => "sims",
             Self::Poses => "poses",
             Self::Project => "project",
+            Self::Creator => "creator",
         }
     }
     fn parse(value: &str) -> Option<Self> {
@@ -370,6 +380,7 @@ impl Tab {
             "sims" => Some(Self::Sims),
             "poses" => Some(Self::Poses),
             "project" => Some(Self::Project),
+            "creator" => Some(Self::Creator),
             _ => None,
         }
     }
@@ -467,6 +478,7 @@ struct CharacterContext {
     pins: Vec<library::SourcePin>,
 }
 struct Studio {
+    creator: creator_ui::State,
     viewport: viewport::Viewport,
     ui_assets: cas_ui::InstalledUiState,
     source_ui: Option<source_ui::State>,
@@ -575,6 +587,7 @@ impl Studio {
         cc.egui_ctx.set_global_style(style);
         let (tx, rx) = mpsc::channel();
         let mut out = Self {
+            creator: creator_ui::State::default(),
             viewport: viewport::Viewport::new(
                 cc.wgpu_render_state.clone().expect("wgpu is required"),
             ),
@@ -725,6 +738,7 @@ impl Studio {
             if let Some(tab) = Tab::parse(tab) {
                 self.session.restore_tab = Some(tab);
                 self.session.state.ui_tab = tab.name().into();
+                if tab == Tab::Creator { self.creator.open = true; }
             } else {
                 self.errors.push("Unknown requested UI tab".into());
             }
@@ -1174,6 +1188,7 @@ impl Studio {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing = true;
             self.playing = false;
+            self.creator.cancel();
             self.mark_session_dirty();
         }
         if !self.closing || self.allow_close {
@@ -1185,6 +1200,7 @@ impl Studio {
             || self.rig_loading
             || self.clip_loading
             || self.session.loading
+            || self.creator.is_busy()
         {
             return;
         }
@@ -3072,6 +3088,12 @@ impl eframe::App for Studio {
                 });
         }
         let ctx = ui.ctx();
+        if ctx.input(|input| input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::C)) {
+            self.creator.open = !self.creator.open;
+        }
+        self.creator.show(ctx, self.draft.as_ref(), self.project.as_ref(),
+            self.startup.game_root.clone().or_else(|| self.ui_assets.provider.as_ref().and_then(|path| room_view::installation_from_ui(path))),
+            self.session.state.roots.clone(), self.startup.character_assets.clone());
         self.save_session(false);
         self.capture_and_report(ctx);
         self.handle_close(ctx);
