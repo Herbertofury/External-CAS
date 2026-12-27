@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[path = "movie_provider.rs"]
+mod movie_provider;
+use self::movie_provider::MovieProviders;
 use external_cas_assets::PackageIndex;
 use external_cas_fidelity::GfxMovie;
 use external_cas_fidelity::{
@@ -17,12 +20,16 @@ use std::{
 pub struct PreparedResource {
     pub runtime_bytes: Arc<[u8]>,
     pub runtime_sha256: String,
+    /// The movie used to prepare these actual runtime bytes. Source bundles
+    /// retain the displaced base movie separately for provenance.
+    pub(crate) movie_provider: Option<SourcePin>,
 }
 impl PreparedResource {
     pub fn new(bytes: Vec<u8>) -> Self {
         Self {
             runtime_sha256: format!("{:x}", Sha256::digest(&bytes)),
             runtime_bytes: bytes.into(),
+            movie_provider: None,
         }
     }
 }
@@ -179,7 +186,23 @@ pub fn prepare_movie_bundle_with_aliases(
     expected_pins: Option<&[SourcePin]>,
     cancel: &AtomicBool,
 ) -> Result<PreparedUiBundle, String> {
+    prepare_movie_bundle_with_overrides(index, root, include_cas_widgets, aliases, &[], expected_pins, cancel)
+}
+
+/// Build an explicit movie graph with exact caller-selected provider pins.
+/// The original UI package supplies the base graph, widget manifest, fonts,
+/// and dependencies outside the selected movie's owned resources.
+pub fn prepare_movie_bundle_with_overrides(
+    index: &PackageIndex,
+    root: &str,
+    include_cas_widgets: bool,
+    aliases: &BTreeMap<String, String>,
+    overrides: &[SourcePin],
+    expected_pins: Option<&[SourcePin]>,
+    cancel: &AtomicBool,
+) -> Result<PreparedUiBundle, String> {
     let root = bare(root)?;
+    let mut providers = MovieProviders::new(index, overrides, cancel)?;
     let mut pending = vec![root.clone()];
     let mut pins = Vec::new();
     let host_global_imports = if root != "UIContainer" {
@@ -227,9 +250,10 @@ pub fn prepare_movie_bundle_with_aliases(
             .get(&name.to_ascii_lowercase())
             .map(String::as_str)
             .unwrap_or(&name);
-        let loaded = load_movie(index, selected)
+        let found = providers.load(selected, cancel)
             .map_err(|e| format!("original source movie {name}: {e}"))?;
-        source_bytes += loaded.source_bytes.len();
+        let loaded = found.movie;
+        source_bytes = source_bytes.checked_add(loaded.source_bytes.len()).ok_or("source movie graph byte overflow")?;
         if source_bytes > 128 * 1024 * 1024 {
             return Err("source movie graph exceeds memory budget".into());
         }
@@ -240,7 +264,15 @@ pub fn prepare_movie_bundle_with_aliases(
             }
         }
         let (mut bytes, mut report, atlas_pins) =
-            crate::source_assets::adapt(index, &loaded.source_bytes, cancel)?;
+            crate::source_assets::adapt(index, found.movie_provider, &found.supplements, &loaded.source_bytes, cancel)?;
+        if let Some(original) = found.native_pin {
+            report["explicit_movie_override"] = serde_json::json!({
+                "requested": name,
+                "installed_native": original,
+                "selected_provider": loaded.pin,
+            });
+            pins.push(original);
+        }
         if name == root && !host_global_imports.is_empty() {
             bytes = add_host_imports(&bytes, &host_global_imports)?;
             report["original_host_dependency_declarations"] = serde_json::json!({"host":"UIContainer","imports":host_global_imports.iter().map(|(_,_,name)|name).collect::<Vec<_>>(),"runtime_sha256":format!("{:x}",Sha256::digest(&bytes)),"host_timeline_executed":false,"source_abc_modified":false});
@@ -249,10 +281,11 @@ pub fn prepare_movie_bundle_with_aliases(
             report["caller_explicit_alias"] =
                 serde_json::json!({"requested":name,"selected":selected});
         }
-        pins.push(loaded.pin);
+        pins.push(loaded.pin.clone());
         pins.extend(atlas_pins);
         preparation.push(report);
-        let resource = PreparedResource::new(bytes);
+        let mut resource = PreparedResource::new(bytes);
+        resource.movie_provider = Some(loaded.pin);
         resources.insert(
             format!("{}.swf", name.to_ascii_lowercase()),
             resource.clone(),
@@ -273,6 +306,7 @@ pub fn prepare_movie_bundle_with_aliases(
         }
     }
     let pins = unique.into_values().collect::<Vec<_>>();
+    providers.finish(&pins, cancel)?;
     if let Some(expected) = expected_pins {
         verify_pin_set(expected, &pins)?;
     }
@@ -295,6 +329,154 @@ pub fn prepare_movie_bundle_with_aliases(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use external_cas_assets::ResourceKey;
+
+    #[test]
+    #[ignore = "requires approved installed UI and private paired GIFx/DDS provider selections"]
+    fn paired_cas_movies_prepare_visible_pinned_atlas_bitmaps() {
+        use std::io::Read;
+        use external_cas_fidelity::{dds, installed::{DDS_TYPE, verify_resource_pin}};
+
+        let setting = |name| std::env::var_os(name).unwrap_or_else(|| panic!("{name} required"));
+        let base = PackageIndex::open(setting("EXTERNAL_CAS_GFX_BASE_UI")).unwrap();
+        let path = setting("EXTERNAL_CAS_GFX_PAIRED_ATLAS_PINS");
+        let pins: Vec<SourcePin> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let atlas_pins: Vec<_> = pins.iter().filter(|pin| pin.key.type_id == DDS_TYPE).collect();
+        let [selected_atlas] = atlas_pins.as_slice() else { panic!("expected just the required atlas") };
+        let atlas_provider = PackageIndex::open(&selected_atlas.provider_path).unwrap();
+        let atlas_entry = atlas_provider.matching(selected_atlas.key)
+            .find(|entry| entry.ordinal == selected_atlas.ordinal).unwrap();
+        let atlas_bytes = atlas_provider.read_resource(
+            atlas_entry, external_cas_assets::ReadLimits { max_resource_bytes: 4 * 1024 * 1024 },
+        ).unwrap();
+        assert_eq!(dds::header(&atlas_bytes).unwrap().dimensions, [192, 128]);
+        let cancel = AtomicBool::new(false);
+        verify_resource_pin(&atlas_provider, selected_atlas, &cancel).unwrap();
+        let aliases = locale_aliases("en_us").unwrap();
+        let bundle = prepare_movie_bundle_with_overrides(
+            &base, "UIContainer", true, &aliases, &pins, None, &cancel,
+        ).unwrap();
+        assert_eq!(bundle.root, "uicontainer.gfx");
+        let mut visible = 0;
+        for name in ["cascustomizer", "caslibrary"] {
+            let resource = &bundle.resources[&format!("{name}.gfx")];
+            let provider = resource.movie_provider.as_ref().unwrap();
+            assert!(pins.iter().any(|pin| pin.key == provider.key && pin.payload_sha256 == provider.payload_sha256));
+            let report = bundle.preparation.iter().find(|report| {
+                report["explicit_movie_override"]["requested"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(name))
+            }).unwrap();
+            let atlas_chars: BTreeSet<_> = report["source_bitmaps"].as_array().unwrap().iter()
+                .filter(|bitmap| bitmap["atlas_pin"]["payload_sha256"] == selected_atlas.payload_sha256)
+                .map(|bitmap| bitmap["character_id"].as_u64().unwrap() as u16)
+                .collect();
+            let movie = GfxMovie::inspect(&resource.runtime_bytes).unwrap();
+            for tag in movie.tags.iter().filter(|tag| tag.code == 36) {
+                let payload = movie.payload(tag);
+                let id = u16::from_le_bytes(payload[..2].try_into().unwrap());
+                if !atlas_chars.contains(&id) { continue; }
+                let mut pixels = Vec::new();
+                flate2::read::ZlibDecoder::new(&payload[7..]).read_to_end(&mut pixels).unwrap();
+                if pixels.chunks_exact(4).any(|pixel| pixel[0] != 0 && pixel[1..].iter().any(|channel| *channel != 0)) {
+                    visible += 1;
+                }
+            }
+        }
+        assert!(visible > 0, "supplemental atlas produced no visible pixel asset");
+        assert!(bundle.source_pins.iter().any(|pin| pin.key == selected_atlas.key
+            && pin.payload_sha256 == selected_atlas.payload_sha256 && pin.ordinal == selected_atlas.ordinal));
+        println!("Prepared {} resources with {visible} nonblank supplemental bitmap definitions", bundle.resources.len());
+
+        let without_atlas = pins.iter().filter(|pin| pin.key.type_id != DDS_TYPE).cloned().collect::<Vec<_>>();
+        let missing = prepare_movie_bundle_with_overrides(
+            &base, "UIContainer", true, &aliases, &without_atlas, None, &cancel,
+        ).err().unwrap();
+        assert!(missing.contains("casuiexpansion.dds"));
+        let mut extra = pins.clone();
+        let mut small = (**selected_atlas).clone();
+        small.key.group_id = 0x00064dc9;
+        small.ordinal = atlas_provider.matching(small.key).next().unwrap().ordinal;
+        small.payload_sha256 = "7bff35c2110de591d8b37252ff1e6a3c3b808806805f336b656e347f98a2c089".into();
+        extra.push(small);
+        assert!(prepare_movie_bundle_with_overrides(
+            &base, "UIContainer", true, &aliases, &extra, None, &cancel,
+        ).err().unwrap().contains("is unused"));
+    }
+
+    #[test]
+    #[ignore = "requires caller-provided installed UI and authorized private provider pin fixtures"]
+    fn authentic_full_cas_bundle_prepares_exact_provider_scenarios() {
+        let setting = |name| std::env::var_os(name).unwrap_or_else(|| panic!("{name} required"));
+        let base = PackageIndex::open(setting("EXTERNAL_CAS_GFX_BASE_UI")).unwrap();
+        let read = |variable| -> Vec<SourcePin> {
+            serde_json::from_slice(&std::fs::read(setting(variable)).unwrap()).unwrap()
+        };
+        let reviewed = read("EXTERNAL_CAS_GFX_REVIEWED_PINS");
+        let alternate = read("EXTERNAL_CAS_GFX_TYJOKR_PINS");
+        let cancel = AtomicBool::new(false);
+        let aliases = locale_aliases("en_us").unwrap();
+        let prepare = |overrides: &[SourcePin], expected: Option<&[SourcePin]>| {
+            prepare_movie_bundle_with_overrides(
+                &base, "UIContainer", true, &aliases, overrides, expected, &cancel,
+            )
+        };
+        let original = prepare(&[], None).expect("installed full CAS graph");
+        let movie_hashes = |bundle: &PreparedUiBundle| {
+            ["cascustomizer.gfx", "caslibrary.gfx", "classlibrarygamedata.gfx"]
+                .map(|name| bundle.resources[name].runtime_sha256.clone())
+        };
+        let mut rows = Vec::new();
+        for (scope, selected) in [("reviewed", &reviewed), ("tyjokr", &alternate)] {
+            let bundle = prepare(selected, None).unwrap_or_else(|error| panic!("{scope}: {error}"));
+            assert_eq!(bundle.root, original.root);
+            assert_eq!(bundle.resources["widgetlist.xml"].runtime_sha256,
+                       original.resources["widgetlist.xml"].runtime_sha256);
+            assert!(movie_hashes(&bundle).into_iter().zip(movie_hashes(&original)).all(|(a,b)| a != b));
+            let selected_paths = selected.iter().map(|pin| pin.provider_path.canonicalize().unwrap())
+                .collect::<BTreeSet<_>>();
+            for requested in selected {
+                let wanted = requested.provider_path.canonicalize().unwrap();
+                assert!(bundle.source_pins.iter().any(|pin| {
+                    pin.key == requested.key && pin.payload_sha256 == requested.payload_sha256
+                        && pin.provider_path == wanted
+                }));
+                assert!(bundle.source_pins.iter().any(|pin| pin.key == requested.key && pin.provider_path == base.path));
+            }
+            let texture = ResourceKey::new(0x00b2d882, 0x00064dca, 0xacde850b92ae69f5);
+            let extra_atlas = bundle.source_pins.iter().find(|pin| pin.key == texture);
+            assert_eq!(extra_atlas.is_some(), scope == "reviewed");
+            if let Some(atlas) = extra_atlas {
+                assert!(selected_paths.contains(&atlas.provider_path));
+                let editor_owner = selected.iter().find(|pin| pin.key == external_cas_fidelity::installed::movie_key("CASCustomizer")).unwrap();
+                assert_eq!(atlas.provider_path, editor_owner.provider_path.canonicalize().unwrap());
+            }
+            let reopened = prepare(selected, Some(&bundle.source_pins)).expect("exact pinned bundle reopen");
+            assert_eq!(movie_hashes(&reopened), movie_hashes(&bundle));
+            rows.push(serde_json::json!({
+                "scope": scope, "resources": bundle.resources.len(), "pins": bundle.source_pins.len(),
+                "selected_movies": selected.iter().map(|pin| pin.key.to_string()).collect::<Vec<_>>(),
+                "runtime_movie_sha256": movie_hashes(&bundle), "movie_owned_atlas": extra_atlas.map(|pin| pin.key.to_string()),
+                "exact_reopen": true,
+            }));
+        }
+        let duplicate = [reviewed[0].clone(), alternate[0].clone()];
+        assert!(MovieProviders::new(&base, &duplicate, &cancel).err().unwrap().contains("same full GFX key"));
+        let mut stale = reviewed[0].clone();
+        stale.payload_sha256 = "00".repeat(32);
+        let mut providers = MovieProviders::new(&base, &[stale], &cancel).unwrap();
+        assert!(providers.load("CASCustomizer", &cancel).err().unwrap().contains("source changed"));
+        let mut changed_ordinal = reviewed[0].clone();
+        changed_ordinal.ordinal += 1;
+        let mut providers = MovieProviders::new(&base, &[changed_ordinal], &cancel).unwrap();
+        assert!(providers.load("CASCustomizer", &cancel).is_err());
+        let unused = MovieProviders::new(&base, &reviewed, &cancel).unwrap();
+        assert!(unused.finish(&[], &cancel).unwrap_err().contains("outside the requested movie dependency graph"));
+        println!("{}", serde_json::json!({
+            "baseline_resources": original.resources.len(), "baseline_source_pins": original.source_pins.len(),
+            "scenarios": rows, "rejects_duplicate_selection_and_stale_selectors": true,
+            "runtime_execution": false, "combined_mod_behavior_qualified": false,
+        }));
+    }
+
     #[test]
     fn original_host_import_declarations_preserve_every_abc_and_existing_import() {
         let raw = include_bytes!("../tests/fixtures/native-function-slot.swf");

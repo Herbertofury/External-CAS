@@ -6,6 +6,7 @@ use crate::*;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     sync::atomic::{AtomicBool, Ordering},
 };
 #[derive(Debug, Clone, Serialize)]
@@ -88,11 +89,30 @@ struct Table {
 }
 struct DataReader<'a> {
     raw: &'a [u8],
-    schemas: BTreeMap<usize, DataSchema>,
+    schemas: BTreeMap<usize, Arc<DataSchema>>,
     tables: Vec<Table>,
     cancel: &'a AtomicBool,
     visits: usize,
     issues: Vec<String>,
+    heap: HeapBudget,
+}
+const DEFAULT_SIMDATA_HEAP_BYTES: usize = 256 * 1024 * 1024;
+struct HeapBudget { used: usize, limit: usize }
+impl HeapBudget {
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.used=self.used.checked_add(bytes).ok_or("SimData heap accounting overflow")?;
+        if self.used>self.limit{return Err(format!("SimData heap budget exceeded ({} > {})",self.used,self.limit));}Ok(())
+    }
+    fn string(&mut self, bytes: usize) -> Result<()> {self.charge(bytes.checked_add(64).ok_or("SimData string budget overflow")?)}
+    fn vector<T>(&mut self,count:usize)->Result<Vec<T>> {
+        if count==0{return Ok(Vec::new());}
+        self.charge(count.checked_mul(std::mem::size_of::<T>()).and_then(|bytes|bytes.checked_add(64)).ok_or("SimData vector budget overflow")?)?;
+        let mut result=Vec::new();result.try_reserve_exact(count).map_err(|_|"SimData vector allocation failed")?;Ok(result)
+    }
+    fn reserve<T>(&mut self,values:&mut Vec<T>,additional:usize)->Result<()> {
+        let required=values.len().checked_add(additional).ok_or("SimData vector growth overflow")?;
+        if required>values.capacity(){self.charge((required-values.capacity()).checked_mul(std::mem::size_of::<T>()).and_then(|bytes|bytes.checked_add(64)).ok_or("SimData vector growth budget")?)?;values.try_reserve_exact(required-values.len()).map_err(|_|"SimData vector growth allocation failed")?;}Ok(())
+    }
 }
 fn take(raw: &[u8], at: usize, n: usize) -> Result<&[u8]> {
     raw.get(at..at.checked_add(n).ok_or("SimData extent overflow")?)
@@ -115,17 +135,19 @@ fn rel(raw: &[u8], at: usize) -> Result<Option<usize>> {
         .ok_or("SimData relative pointer extent")?;
     Ok(Some(target as usize))
 }
-fn text(raw: &[u8], at: usize) -> Result<String> {
+fn text(raw: &[u8], at: usize, heap:&mut HeapBudget) -> Result<String> {
     let region =
         take(raw, at, 1).and_then(|_| Ok(&raw[at..raw.len().min(at.saturating_add(1025))]))?;
     let n = region
         .iter()
         .position(|b| *b == 0)
         .ok_or("SimData name terminator/budget")?;
+    std::str::from_utf8(&region[..n]).map_err(|_| "SimData name UTF-8")?;
+    heap.string(n)?;
     String::from_utf8(region[..n].to_vec()).map_err(|_| "SimData name UTF-8".into())
 }
-fn named(raw: &[u8], at: usize) -> Result<Option<String>> {
-    rel(raw, at)?.map(|p| text(raw, p)).transpose()
+fn named(raw: &[u8], at: usize, heap:&mut HeapBudget) -> Result<Option<String>> {
+    rel(raw, at)?.map(|p| text(raw, p, heap)).transpose()
 }
 fn width(typ: u16) -> Option<usize> {
     match typ {
@@ -139,6 +161,11 @@ fn width(typ: u16) -> Option<usize> {
     }
 }
 impl DataReader<'_> {
+    fn visit(&mut self,depth:usize)->Result<()> {
+        self.visits+=1;
+        if depth>64||self.visits>100000{return Err("SimData recursion/node budget".into());}
+        if self.visits%256==0&&self.cancel.load(Ordering::Relaxed){return Err("SimData parse cancelled".into());}Ok(())
+    }
     fn table(&self, p: usize) -> Result<&Table> {
         let mut found = self.tables.iter().filter(|t| {
             t.size > 0
@@ -161,13 +188,8 @@ impl DataReader<'_> {
         path: &mut BTreeSet<(u16, usize)>,
         depth: usize,
     ) -> Result<DataValue> {
-        self.visits += 1;
-        if depth > 64 || self.visits > 100000 {
-            return Err("SimData recursion/node budget".into());
-        }
-        if self.visits % 256 == 0 && self.cancel.load(Ordering::Relaxed) {
-            return Err("SimData parse cancelled".into());
-        }
+        self.visit(depth)?;
+        self.heap.charge(128)?; // Conservative transient pointer-path tree node.
         if !path.insert((typ, p)) {
             return Err("SimData pointer cycle".into());
         }
@@ -176,11 +198,7 @@ impl DataReader<'_> {
         let result = match typ {
             0 => DataValue::Boolean(raw[0]),
             10 => DataValue::FloatBits(u32at(self.raw, p)?),
-            15..=17 => DataValue::FloatVectorBits(
-                (0..(typ - 13) as usize)
-                    .map(|i| u32at(self.raw, p + i * 4))
-                    .collect::<Result<Vec<_>>>()?,
-            ),
+            15..=17 => {let mut values=self.heap.vector::<u32>((typ-13)as usize)?;for i in 0..(typ-13)as usize{values.push(u32at(self.raw,p+i*4)?);}DataValue::FloatVectorBits(values)},
             8 => DataValue::Signed64(i64::from_le_bytes(raw.try_into().unwrap())),
             9 | 18 => DataValue::Unsigned64(u64::from_le_bytes(raw.try_into().unwrap())),
             7 | 20 => DataValue::Unsigned32(u32at(self.raw, p)?),
@@ -194,28 +212,31 @@ impl DataReader<'_> {
                     return Err("SimData vector count budget".into());
                 }
                 let target = rel(self.raw, p)?;
-                let mut values = Vec::new();
+                let mut values = self.heap.vector::<DataValue>(count)?;
                 if count > 0 {
                     let target = target.ok_or("null SimData vector with nonzero count")?;
-                    let t = self.table(target)?.clone();
-                    let start = (target - t.start) / t.size;
-                    if start.checked_add(count).is_none_or(|end| end > t.count) {
+                    let (table_start,table_size,table_count,table_type)={let t=self.table(target)?;(t.start,t.size,t.count,t.typ)};
+                    let start = (target - table_start) / table_size;
+                    if start.checked_add(count).is_none_or(|end| end > table_count) {
                         return Err("SimData vector exceeds declared table".into());
                     }
                     for i in 0..count {
-                        let at = target + i * t.size;
-                        values.push(if t.typ == 13 {
+                        let at = target + i * table_size;
+                        values.push(if table_type == 13 {
                             self.object(at, path, depth + 1)?
                         } else {
-                            self.cell(t.typ, at, path, depth + 1)?
+                            self.cell(table_type, at, path, depth + 1)?
                         });
                     }
                 }
                 DataValue::Vector(values)
             }
             _ => {
+                self.heap.reserve(&mut self.issues,1)?;
+                self.heap.string(160)?; // Bounded numeric/type diagnostic text.
                 self.issues
                     .push(format!("SimData cell type {typ} at {p} retained opaque"));
+                self.heap.charge(raw.len().checked_add(64).ok_or("SimData opaque byte budget")?)?;
                 DataValue::Opaque {
                     data_type: typ,
                     source_offset: p,
@@ -232,34 +253,47 @@ impl DataReader<'_> {
         path: &mut BTreeSet<(u16, usize)>,
         depth: usize,
     ) -> Result<DataValue> {
-        if depth > 64 {
-            return Err("SimData object depth".into());
-        }
-        let t = self.table(p)?.clone();
-        if t.typ != 13 {
+        self.visit(depth)?;
+        let (table_type,table_schema,table_size)={let t=self.table(p)?;(t.typ,t.schema,t.size)};
+        if table_type != 13 {
             return Err("SimData object target table type".into());
         }
         let schema = self
             .schemas
-            .get(&t.schema.ok_or("SimData object table lacks schema")?)
+            .get(&table_schema.ok_or("SimData object table lacks schema")?)
             .ok_or("SimData object schema absent")?
             .clone();
-        if schema.size != t.size {
+        if schema.size != table_size {
             return Err("SimData row/schema size mismatch".into());
         }
-        let mut fields = Vec::new();
+        let mut fields = self.heap.vector::<(String,DataValue)>(schema.columns.len())?;
+        self.heap.string(schema.name.len())?;
         for c in &schema.columns {
             let v = self.cell(c.data_type, p + c.offset, path, depth + 1)?;
+            self.heap.string(c.name.len())?;
             fields.push((c.name.clone(), v));
         }
         Ok(DataValue::Object {
-            schema: schema.name,
+            schema: schema.name.clone(),
             schema_hash: schema.hash,
             fields,
         })
     }
 }
 pub fn parse_simdata(raw: &[u8], cancel: &AtomicBool) -> Result<DataDocument> {
+    parse_simdata_with_budget(raw,cancel,DEFAULT_SIMDATA_HEAP_BYTES)
+}
+/// Cancellable parser with conservative pre-allocation heap accounting. Input
+/// bytes are borrowed; the bound covers metadata, unknown cells and transient
+/// decoding structures, not the caller's existing raw-resource buffer.
+pub fn parse_simdata_with_budget(raw:&[u8],cancel:&AtomicBool,max_heap_bytes:usize)->Result<DataDocument> {
+    parse_simdata_with_budget_and_usage(raw,cancel,max_heap_bytes).map(|(document,_)|document)
+}
+/// The charge includes temporary parser allocations and is a conservative
+/// upper bound useful when composing several parsers within one worker budget.
+pub fn parse_simdata_with_budget_and_usage(raw:&[u8],cancel:&AtomicBool,max_heap_bytes:usize)->Result<(DataDocument,usize)> {
+    let mut heap=HeapBudget{used:0,limit:max_heap_bytes.min(DEFAULT_SIMDATA_HEAP_BYTES)};
+    heap.charge(std::mem::size_of::<DataDocument>())?;
     if cancel.load(Ordering::Relaxed) {
         return Err("SimData parse cancelled".into());
     }
@@ -290,8 +324,9 @@ pub fn parse_simdata(raw: &[u8], cancel: &AtomicBool) -> Result<DataDocument> {
     )?;
     let mut schemas = BTreeMap::new();
     for i in 0..sc {
+        if cancel.load(Ordering::Relaxed){return Err("SimData parse cancelled".into());}
         let p = sp + i * 24;
-        let name = named(raw, p)?.ok_or("unnamed SimData schema")?;
+        let name = named(raw, p,&mut heap)?.ok_or("unnamed SimData schema")?;
         let hash = u32at(raw, p + 8)?;
         let size = u32at(raw, p + 12)? as usize;
         let cp = rel(raw, p + 16)?.ok_or("SimData column pointer absent")?;
@@ -300,15 +335,16 @@ pub fn parse_simdata(raw: &[u8], cancel: &AtomicBool) -> Result<DataDocument> {
             return Err("SimData schema extent/budget".into());
         }
         take(raw, cp, cc * 20)?;
-        let mut columns = Vec::new();
+        let mut columns = heap.vector::<DataColumn>(cc)?;
         let mut names = BTreeSet::new();
         for c in 0..cc {
             let q = cp + c * 20;
-            let name = named(raw, q)?.ok_or("unnamed SimData column")?;
+            let name = named(raw, q,&mut heap)?.ok_or("unnamed SimData column")?;
             let data_type = u16at(raw, q + 8)?;
             let flags = u16at(raw, q + 10)?;
             let offset = u32at(raw, q + 12)? as usize;
             let w = width(data_type).ok_or("unknown SimData column width")?;
+            heap.charge(128)?;heap.string(name.len())?;
             if offset.checked_add(w).is_none_or(|end| end > size) || !names.insert(name.clone()) {
                 return Err("SimData duplicate/out-of-row column".into());
             }
@@ -319,20 +355,22 @@ pub fn parse_simdata(raw: &[u8], cancel: &AtomicBool) -> Result<DataDocument> {
                 offset,
             });
         }
+        heap.charge(128+std::mem::size_of::<DataSchema>()+64)?;
         schemas.insert(
             p,
-            DataSchema {
+            Arc::new(DataSchema {
                 name,
                 hash,
                 size,
                 columns,
-            },
+            }),
         );
     }
-    let mut tables = Vec::new();
+    let mut tables = heap.vector::<Table>(tc)?;
     for i in 0..tc {
         let p = tp + i * 28;
-        let name = named(raw, p)?;
+        if cancel.load(Ordering::Relaxed){return Err("SimData parse cancelled".into());}
+        let name = named(raw, p,&mut heap)?;
         let schema = rel(raw, p + 8)?;
         let typ = u32at(raw, p + 12)?;
         if typ > u16::MAX as u32 {
@@ -369,6 +407,7 @@ pub fn parse_simdata(raw: &[u8], cancel: &AtomicBool) -> Result<DataDocument> {
         });
     }
     for (i, a) in tables.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed){return Err("SimData parse cancelled".into());}
         if a.count == 0 {
             continue;
         }
@@ -388,29 +427,27 @@ pub fn parse_simdata(raw: &[u8], cancel: &AtomicBool) -> Result<DataDocument> {
         cancel,
         visits: 0,
         issues: Vec::new(),
+        heap,
     };
-    let named: Vec<_> = reader
-        .tables
-        .iter()
-        .filter_map(|t| {
-            t.name
-                .as_ref()
-                .map(|n| (n.clone(), t.start, t.count, t.typ))
-        })
-        .collect();
-    let mut instances = Vec::new();
+    let mut named=reader.heap.vector::<(String,usize,usize,u16)>(reader.tables.iter().filter(|table|table.name.is_some()).count())?;
+    for table in &reader.tables{if let Some(name)=&table.name{reader.heap.string(name.len())?;named.push((name.clone(),table.start,table.count,table.typ));}}
+    let mut instances = reader.heap.vector::<(String,DataValue)>(named.len())?;
     for (name, p, count, typ) in named {
         if count != 1 || typ != 13 {
             return Err("named SimData instance must be a single object".into());
         }
         instances.push((name, reader.object(p, &mut BTreeSet::new(), 0)?));
     }
-    Ok(DataDocument {
+    let mut schemas=reader.heap.vector::<DataSchema>(reader.schemas.len())?;
+    for schema in reader.schemas.into_values(){schemas.push(Arc::try_unwrap(schema).map_err(|_|"SimData schema ownership did not finish")?);}
+    if cancel.load(Ordering::Relaxed){return Err("SimData parse cancelled".into());}
+    let charged=reader.heap.used;
+    Ok((DataDocument {
         version,
-        schemas: reader.schemas.into_values().collect(),
+        schemas,
         instances,
         issues: reader.issues,
-    })
+    },charged))
 }
 
 #[cfg(test)]
@@ -485,5 +522,33 @@ mod tests {
         pointer(&mut duplicate, 164, 288);
         assert!(parse_simdata(&duplicate, &AtomicBool::new(false)).is_err());
         assert!(parse_simdata(&b, &AtomicBool::new(true)).is_err());
+    }
+    #[test]
+    fn parser_heap_budget_refuses_before_growth_and_preserves_valid_output() {
+        let raw=fixture();let cancel=AtomicBool::new(false);
+        assert!(parse_simdata_with_budget(&raw,&cancel,0).unwrap_err().contains("heap budget"));
+        assert!(parse_simdata_with_budget(&raw,&cancel,128).unwrap_err().contains("heap budget"));
+        let bounded=parse_simdata_with_budget(&raw,&cancel,64*1024).unwrap();
+        let ordinary=parse_simdata(&raw,&cancel).unwrap();
+        assert_eq!(serde_json::to_vec(&bounded).unwrap(),serde_json::to_vec(&ordinary).unwrap());
+        let mut unknown=raw.clone();unknown[152..154].copy_from_slice(&6u16.to_le_bytes());
+        let document=parse_simdata_with_budget(&unknown,&cancel,64*1024).unwrap();
+        assert!(matches!(document.instances[0].1.field("Float").unwrap(),Some(DataValue::Opaque{bytes,..})if bytes==&unknown[224..228]));
+        assert!(!document.issues.is_empty());assert_eq!(raw,fixture());
+    }
+    #[test]
+    fn empty_object_vector_rows_consume_nodes_and_allocations_are_bounded() {
+        let mut raw=vec![0;1024+65536];raw[..4].copy_from_slice(b"DATA");put32(&mut raw,4,0x101);
+        pointer(&mut raw,8,64);put32(&mut raw,12,2);pointer(&mut raw,16,128);put32(&mut raw,20,2);
+        pointer(&mut raw,64,512);pointer(&mut raw,72,128);put32(&mut raw,76,13);put32(&mut raw,80,16);pointer(&mut raw,84,256);put32(&mut raw,88,1);
+        put32(&mut raw,92,i32::MIN as u32);pointer(&mut raw,100,152);put32(&mut raw,104,13);put32(&mut raw,108,1);pointer(&mut raw,112,1024);put32(&mut raw,116,65536);
+        pointer(&mut raw,128,544);put32(&mut raw,136,1);put32(&mut raw,140,16);pointer(&mut raw,144,192);put32(&mut raw,148,2);
+        pointer(&mut raw,152,576);put32(&mut raw,160,2);put32(&mut raw,164,1);pointer(&mut raw,168,256);put32(&mut raw,172,0);
+        pointer(&mut raw,192,608);raw[200..202].copy_from_slice(&14u16.to_le_bytes());put32(&mut raw,204,0);
+        pointer(&mut raw,212,640);raw[220..222].copy_from_slice(&14u16.to_le_bytes());put32(&mut raw,224,8);
+        for (at,name) in [(512,"OwnRoot"),(544,"Root"),(576,"Empty"),(608,"First"),(640,"Second")]{raw[at..at+name.len()].copy_from_slice(name.as_bytes());}
+        pointer(&mut raw,256,1024);put32(&mut raw,260,65536);pointer(&mut raw,264,1024);put32(&mut raw,268,65536);
+        assert!(parse_simdata_with_budget(&raw,&AtomicBool::new(false),1024*1024).unwrap_err().contains("heap budget"));
+        assert!(parse_simdata_with_budget(&raw,&AtomicBool::new(false),32*1024*1024).unwrap_err().contains("node budget"));
     }
 }

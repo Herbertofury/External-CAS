@@ -4,6 +4,7 @@
 //! does not regenerate native households or claim native game acceptance.
 //! See PROVENANCE.md for the schema evidence and remaining compatibility limits.
 
+pub mod native_snapshot;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod draft;
+mod export;
+pub mod live_draft;
+pub mod part_edit;
+pub mod quick_sync;
+pub mod saves;
+pub mod sculpt_edit;
+pub use export::{export_native, export_native_with_progress, NativeExportReceipt};
 pub use draft::{
     ColorShiftStorage, MissingColorShiftPolicy, OutfitColorShift, OutfitSlot, ProjectDraft,
     COLOR_SHIFT_SCHEMA_EVIDENCE_ID, DRAFT_SCHEMA_EVIDENCE_ID,
@@ -585,16 +593,19 @@ fn plain_path(path: &Path) -> Result<()> {
     Ok(())
 }
 fn read_stable(path: &Path) -> Result<Vec<u8>> {
+    read_stable_with_limit(path, MAX_FILE_BYTES)
+}
+fn read_stable_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>> {
     plain_path(path)?;
     let before = fs::metadata(path)?;
-    if !before.is_file() || before.len() == 0 || before.len() > MAX_FILE_BYTES {
+    if !before.is_file() || before.len() == 0 || before.len() > limit {
         return Err(invalid("Empty, non-file or oversized Tray input"));
     }
     let mut file = File::open(path)?;
     let opened = file.metadata()?;
     let mut bytes = Vec::new();
     Read::by_ref(&mut file)
-        .take(MAX_FILE_BYTES + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)?;
     let after = file.metadata()?;
     let named_after = fs::metadata(path)?;
@@ -611,7 +622,7 @@ fn read_stable(path: &Path) -> Result<Vec<u8>> {
     // A second complete read checks bytes rather than relying only on timestamps.
     let mut second = Vec::new();
     File::open(path)?
-        .take(MAX_FILE_BYTES + 1)
+        .take(limit + 1)
         .read_to_end(&mut second)?;
     if second != bytes {
         return Err(TrayError::Conflict(

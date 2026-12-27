@@ -116,7 +116,7 @@ impl CatalogCache {
         digest.update(b"external-cas-discovery-scope-v1\0");
         digest.update((expected.len() as u64).to_le_bytes());
         {
-            let mut lookup=tx.prepare("SELECT p.id,p.expected_casp_count,(SELECT count(*) FROM part e WHERE e.package_id=p.id)+(SELECT count(*) FROM unsupported u WHERE u.package_id=p.id) FROM package p WHERE p.path_key=?1 AND p.fingerprint_sha=?2")?;
+            let mut lookup=tx.prepare("SELECT p.id,p.expected_casp_count,(SELECT count(*) FROM part e WHERE e.package_id=p.id)+(SELECT count(*) FROM unsupported u WHERE u.package_id=p.id) FROM package p WHERE p.path_key=?1 AND p.fingerprint_sha=?2 AND p.source_identity_json IS NOT NULL")?;
             let mut insert=tx.prepare("INSERT INTO scope_package(scope_id,package_id,fingerprint_sha,expected_casp_count) VALUES(?1,?2,?3,?4)")?;
             for (i, fp) in expected.iter().enumerate() {
                 cancelled(cancel)?;
@@ -194,7 +194,7 @@ impl CatalogCache {
             cancel,
         )?;
         if revision != bound_revision {
-            let (members,mismatch):(i64,i64)=sql(tx.query_row("SELECT count(*),coalesce(sum(CASE WHEN p.id IS NULL OR p.fingerprint_sha IS NOT s.fingerprint_sha OR p.expected_casp_count<>s.expected_casp_count OR (SELECT count(*) FROM part e WHERE e.package_id=p.id)+(SELECT count(*) FROM unsupported u WHERE u.package_id=p.id)<>s.expected_casp_count THEN 1 ELSE 0 END),0) FROM scope_package s LEFT JOIN package p ON p.id=s.package_id WHERE s.scope_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))),cancel)?;
+            let (members,mismatch):(i64,i64)=sql(tx.query_row("SELECT count(*),coalesce(sum(CASE WHEN p.id IS NULL OR p.source_identity_json IS NULL OR p.fingerprint_sha IS NOT s.fingerprint_sha OR p.expected_casp_count<>s.expected_casp_count OR (SELECT count(*) FROM part e WHERE e.package_id=p.id)+(SELECT count(*) FROM unsupported u WHERE u.package_id=p.id)<>s.expected_casp_count THEN 1 ELSE 0 END),0) FROM scope_package s LEFT JOIN package p ON p.id=s.package_id WHERE s.scope_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))),cancel)?;
             if members != count || mismatch != 0 {
                 return Err(Error::UnqualifiedScope(
                     "cached packages changed or became incomplete; bind a new discovery epoch"

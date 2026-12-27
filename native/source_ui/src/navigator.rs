@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{Audit, PreparedResource, RuntimeEvent, StaticImageRequest, StaticImageResolver};
+use crate::{Audit, ImageRequest, PreparedResource, RuntimeEvent, StaticImageResolver};
 use ruffle_core::{
     backend::navigator::*,
     loader::Error,
@@ -59,7 +59,20 @@ pub(crate) struct Navigator {
     audit: Audit,
     images: Option<Arc<dyn StaticImageResolver>>,
     cancel: Arc<AtomicBool>,
-    in_flight: Arc<AtomicUsize>,
+    worker_slots: (async_channel::Sender<()>, async_channel::Receiver<()>),
+    queued_metadata_bytes: Arc<AtomicUsize>,
+}
+struct ImageMetadataCharge(Arc<AtomicUsize>);
+impl Drop for ImageMetadataCharge {
+    fn drop(&mut self) {
+        self.0.fetch_sub(128, Ordering::AcqRel);
+    }
+}
+struct ImageWorkerPermit(async_channel::Sender<()>);
+impl Drop for ImageWorkerPermit {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(());
+    }
 }
 impl Navigator {
     pub fn new(
@@ -69,13 +82,18 @@ impl Navigator {
         images: Option<Arc<dyn StaticImageResolver>>,
         cancel: Arc<AtomicBool>,
     ) -> Self {
+        let worker_slots = async_channel::bounded(8);
+        for _ in 0..8 {
+            worker_slots.0.try_send(()).expect("new worker semaphore");
+        }
         Self {
             resources,
             spawner,
             audit,
             images,
             cancel,
-            in_flight: Arc::new(AtomicUsize::new(0)),
+            worker_slots,
+            queued_metadata_bytes: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -96,7 +114,7 @@ impl NavigatorBackend for Navigator {
                 if r.method().to_string() != "GET" {
                     return Err("Original static image accepts only GET".into());
                 }
-                let image = StaticImageRequest::parse(&requested)?;
+                let image = ImageRequest::parse(&requested)?;
                 let resolver = self
                     .images
                     .clone()
@@ -104,73 +122,99 @@ impl NavigatorBackend for Navigator {
                 if self.cancel.load(Ordering::Relaxed) {
                     return Err("Original image runtime cancelled".into());
                 }
-                let mut count = self.in_flight.load(Ordering::Relaxed);
+                // Pin the selection before a worker can be queued for a later revision.
+                let portrait = match &image {
+                    ImageRequest::Static(_) => None,
+                    ImageRequest::Portrait(req) => Some(resolver.portrait(*req)?),
+                };
+                let mut queued_bytes = self.queued_metadata_bytes.load(Ordering::Relaxed);
                 loop {
-                    if count >= 8 {
-                        return Err("Original image worker concurrency budget reached".into());
-                    }
-                    match self.in_flight.compare_exchange_weak(
-                        count,
-                        count + 1,
+                    let next = queued_bytes
+                        .checked_add(128)
+                        .filter(|bytes| *bytes <= 1024 * 1024)
+                        .ok_or("Original image queue metadata byte budget exhausted")?;
+                    match self.queued_metadata_bytes.compare_exchange_weak(
+                        queued_bytes,
+                        next,
                         Ordering::AcqRel,
                         Ordering::Relaxed,
                     ) {
                         Ok(_) => break,
-                        Err(actual) => count = actual,
+                        Err(actual) => queued_bytes = actual,
                     }
                 }
-                let (send, receive) = async_channel::bounded(1);
-                let cancel = self.cancel.clone();
-                let flight = self.in_flight.clone();
-                let audit = self.audit.clone();
-                let spawned = std::thread::Builder::new()
-                    .name("original-static-image".into())
-                    .spawn(move || {
-                        struct Permit(Arc<AtomicUsize>);
-                        impl Drop for Permit {
-                            fn drop(&mut self) {
-                                self.0.fetch_sub(1, Ordering::AcqRel);
-                            }
-                        }
-                        let _permit = Permit(flight);
-                        let result = (|| -> Result<Arc<[u8]>, String> {
-                            if cancel.load(Ordering::Relaxed) {
-                                return Err("Original image runtime cancelled".into());
-                            }
-                            let found = resolver.resolve(image.instance, &cancel)?;
-                            found.validate()?;
-                            if cancel.load(Ordering::Relaxed) {
-                                return Err("Obsolete original image resolution cancelled".into());
-                            }
-                            audit.accept_image_pins(&found.pins)?;
-                            audit.event(RuntimeEvent::ImageResolved {
-                                request: image,
-                                pins: found.pins,
-                                encoded_png_sha256: format!(
-                                    "{:x}",
-                                    Sha256::digest(&found.encoded_png)
-                                ),
-                            });
-                            Ok(found.encoded_png)
-                        })();
-                        let _ = send.send_blocking(result);
-                    });
-                if let Err(e) = spawned {
-                    self.in_flight.fetch_sub(1, Ordering::AcqRel);
-                    return Err(format!("Original image worker could not start: {e}"));
-                }
-                Ok(receive)
+                Ok((
+                    image,
+                    resolver,
+                    portrait,
+                    ImageMetadataCharge(self.queued_metadata_bytes.clone()),
+                ))
             })();
             let audit = self.audit.clone();
+            let cancel = self.cancel.clone();
+            let (permit_send, permit_receive) = self.worker_slots.clone();
             return Box::pin(async move {
-                let result = match result {
-                    Ok(receiver) => receiver
+                let result = async {
+                    let (image, resolver, portrait, _metadata_charge) = result?;
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("Original image runtime cancelled".to_owned());
+                    }
+                    permit_receive
                         .recv()
                         .await
-                        .map_err(|_| "Original image worker disconnected".to_owned())
-                        .and_then(|r| r),
-                    Err(e) => Err(e),
-                };
+                        .map_err(|_| "Original image worker queue closed")?;
+                    let permit = ImageWorkerPermit(permit_send);
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("Queued original image cancelled before resolution".into());
+                    }
+                    let (send, receive) = async_channel::bounded(1);
+                    let audit = audit.clone();
+                    std::thread::Builder::new()
+                        .name("original-static-image".into())
+                        .spawn(move || {
+                            let _permit = permit;
+                            let result = (|| -> Result<Arc<[u8]>, String> {
+                                if cancel.load(Ordering::Relaxed) {
+                                    return Err("Original image runtime cancelled".into());
+                                }
+                                let (found, obsolete) = match (&image, portrait) {
+                                    (ImageRequest::Static(req), None) => {
+                                        let result = resolver.resolve(req.instance, &cancel)?;
+                                        result.validate()?;
+                                        (Arc::new(result), None)
+                                    }
+                                    (ImageRequest::Portrait(req), Some(lease)) => {
+                                        lease.validate(*req)?;
+                                        (lease.image, Some(lease.obsolete))
+                                    }
+                                    _ => return Err("Image request changed during dispatch".into()),
+                                };
+                                if cancel.load(Ordering::Relaxed) {
+                                    return Err(
+                                        "Obsolete original image resolution cancelled".into()
+                                    );
+                                }
+                                audit.accept_image_pins(&found.pins)?;
+                                audit.accept_image_request(&image, obsolete)?;
+                                audit.event(RuntimeEvent::ImageResolved {
+                                    request: image,
+                                    pins: found.pins.clone(),
+                                    encoded_png_sha256: format!(
+                                        "{:x}",
+                                        Sha256::digest(&found.encoded_png)
+                                    ),
+                                });
+                                Ok(found.encoded_png.clone())
+                            })();
+                            let _ = send.send_blocking(result);
+                        })
+                        .map_err(|e| format!("Original image worker could not start: {e}"))?;
+                    receive
+                        .recv()
+                        .await
+                        .map_err(|_| "Original image worker disconnected".to_owned())?
+                }
+                .await;
                 match result {
                     Ok(bytes) => Ok(Box::new(Response {
                         url: requested,
@@ -347,5 +391,98 @@ mod tests {
                 .contains("source changed")
         );
         assert_eq!(audit.0.lock().unwrap().image_pins.len(), 1);
+    }
+
+    struct QueuedResolver {
+        calls: Arc<AtomicUsize>,
+        active: AtomicUsize,
+        peak: Arc<AtomicUsize>,
+        wait_for_cancel: bool,
+        png: Arc<[u8]>,
+    }
+    impl StaticImageResolver for QueuedResolver {
+        fn resolve(&self, _: u64, cancel: &AtomicBool) -> Result<ResolvedStaticImage, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(active, Ordering::SeqCst);
+            if self.wait_for_cancel {
+                let start = std::time::Instant::now();
+                while !cancel.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(2) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            if cancel.load(Ordering::SeqCst) {
+                return Err("own cancelled resolver".into());
+            }
+            Ok(ResolvedStaticImage {
+                encoded_png: self.png.clone(),
+                pins: vec![pin(1)],
+            })
+        }
+    }
+    fn queued_navigator(
+        wait_for_cancel: bool,
+    ) -> (
+        Navigator,
+        Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
+        Arc<AtomicBool>,
+    ) {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([17, 39, 88, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let executor = NullExecutor::new();
+        let nav = Navigator::new(
+            BTreeMap::new(),
+            executor.spawner(),
+            Audit::new(),
+            Some(Arc::new(QueuedResolver {
+                calls: calls.clone(),
+                active: AtomicUsize::new(0),
+                peak: peak.clone(),
+                wait_for_cancel,
+                png: png.into(),
+            })),
+            cancel.clone(),
+        );
+        (nav, calls, peak, cancel)
+    }
+    #[test]
+    fn image_bursts_queue_after_eight_workers_instead_of_losing_source_controls() {
+        let (nav, calls, peak, _) = queued_navigator(false);
+        let results = futures::executor::block_on(futures::future::join_all(
+            (0..12).map(|rid| nav.fetch(Request::get(format!("img://0x1?rid={rid}")))),
+        ));
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(calls.load(Ordering::SeqCst), 12);
+        assert!(peak.load(Ordering::SeqCst) <= 8);
+        assert_eq!(nav.queued_metadata_bytes.load(Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn cancelling_an_image_burst_does_not_start_queued_resolvers() {
+        let (nav, calls, peak, cancel) = queued_navigator(true);
+        let observed = calls.clone();
+        let canceller = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while observed.load(Ordering::SeqCst) < 8 && start.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            cancel.store(true, Ordering::SeqCst);
+        });
+        let results = futures::executor::block_on(futures::future::join_all(
+            (0..12).map(|rid| nav.fetch(Request::get(format!("img://0x1?rid={rid}")))),
+        ));
+        canceller.join().unwrap();
+        assert!(results.iter().all(Result::is_err));
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+        assert_eq!(peak.load(Ordering::SeqCst), 8);
+        assert_eq!(nav.queued_metadata_bytes.load(Ordering::SeqCst), 0);
     }
 }

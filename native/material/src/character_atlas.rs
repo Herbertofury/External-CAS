@@ -30,21 +30,43 @@ fn empty(width:u32,height:u32,limit:u64)->std::result::Result<Pixels,String>{
 fn neutral()->PackedColorShift{PackedColorShift(0x4000000000000000)}
 struct Inputs<'a,'b> {
     resolver:ResourceResolver<'a,'b>,pins:Vec<Arc<ResourceObservation>>,seen:BTreeSet<ResourceKey>,limit:u64,
+    decoded:BTreeMap<ResourceKey,DecodedTexture>,decoded_bytes:u64,
 }
+struct DecodedTexture {source:Arc<ResourceObservation>,pixels:Arc<Pixels>,warnings:Vec<String>}
 impl<'a,'b> Inputs<'a,'b> {
     fn pin(&mut self,source:Arc<ResourceObservation>){if self.seen.insert(source.key){self.pins.push(source)}}
-    fn texture(&mut self,key:ResourceKey,family:bool,cancel:&AtomicBool)->std::result::Result<(Pixels,Arc<ResourceObservation>,Vec<String>),String>{
+    fn texture(&mut self,key:ResourceKey,family:bool,cancel:&AtomicBool)->std::result::Result<(Arc<Pixels>,Arc<ResourceObservation>,Vec<String>),String>{
         check(cancel)?;
         let keys=if family{vec![ResourceKey::new(0x2bc04edf,key.group_id,key.instance_id),ResourceKey::new(0x3453cf95,key.group_id,key.instance_id),ResourceKey::new(0x00b2d882,key.group_id,key.instance_id)]}else{vec![key]};
         let mut failures=vec![];
         for key in keys {
             let source=self.resolver.get(key);self.pin(source.clone());
             let Some(raw)=&source.bytes else{failures.push(format!("{key}: {}",source.error.as_deref().unwrap_or("unresolved")));continue};
+            // Reuse only this resolver's exact immutable observation: it owns
+            // the selected provider, index identity, payload hash and bytes.
+            // The cache cannot survive a new atlas/source revision. Pinning and
+            // final source revalidation remain unchanged on cache hits.
+            if let Some(cached)=self.decoded.get(&key).filter(|v|Arc::ptr_eq(&v.source,&source)) {
+                check(cancel)?;
+                return Ok((cached.pixels.clone(),source,cached.warnings.clone()));
+            }
             let decoded=if key.type_id==0x2bc04edf {
                 external_cas_assets::lrle::decode_lrle_cancellable(raw,ReadLimits{max_resource_bytes:self.limit},cancel).map(|i|(i.width,i.height,i.rgba,vec![])).map_err(|e|e.to_string())
             }else{crate::texture::decode(raw).map(|i|(i.width,i.height,i.rgba,i.warnings))};
             match decoded {
-                Ok((w,h,rgba,warnings))=>return Ok((Pixels::new(w,h,rgba,self.limit).map_err(|e|e.to_string())?,source,warnings)),
+                Ok((w,h,rgba,warnings))=>{
+                    check(cancel)?;
+                    let pixels=Arc::new(Pixels::new(w,h,rgba,self.limit).map_err(|e|e.to_string())?);
+                    let bytes=pixels.rgba.len()as u64;
+                    // This is a per-build acceleration, not an unbounded asset
+                    // store. A large plane still decodes normally when full.
+                    let retained=self.decoded_bytes-self.decoded.get(&key).map_or(0,|old|old.pixels.rgba.len()as u64);
+                    if let Some(total)=retained.checked_add(bytes).filter(|n|*n<=self.limit.min(64*1024*1024)) {
+                        self.decoded.insert(key,DecodedTexture{source:source.clone(),pixels:pixels.clone(),warnings:warnings.clone()});
+                        self.decoded_bytes=total;
+                    }
+                    return Ok((pixels,source,warnings));
+                }
                 Err(e)=>return Err(format!("Selected texture {key} decode failed: {e}")),
             }
         }
@@ -91,7 +113,7 @@ pub fn build_reference_atlas_with_limits<'a>(plan:&CharacterPlan,catalog:&'a Cat
         if let Some(provider)=source.selected{choices.insert(source.key,provider);}
     }
     let resolver=ResourceResolver::new(catalog,policy,&choices,ReadLimits{max_resource_bytes:limits.max_resource_bytes},limits.max_resource_bytes,cancel);
-    let mut input=Inputs{resolver,pins:vec![],seen:BTreeSet::new(),limit:limits.max_plane_bytes};
+    let mut input=Inputs{resolver,pins:vec![],seen:BTreeSet::new(),limit:limits.max_plane_bytes,decoded:BTreeMap::new(),decoded_bytes:0};
     let mut layers=vec![];let mut issues=vec![];
     if let Some(candidate)=&tone_plan.resource.selected {
         let source=input.resolver.get(candidate.key);
@@ -102,7 +124,8 @@ pub fn build_reference_atlas_with_limits<'a>(plan:&CharacterPlan,catalog:&'a Cat
     progress("Decoding actual native TONE texture".into());
     let base_set=tone.skin_sets.first().ok_or("TONE base skin-set absent")?;
     let key=ResourceKey::new(0x2bc04edf,0,base_set.texture_instance);
-    let (mut skin,source,warnings)=input.texture(key,true,cancel)?;issues.extend(warnings);
+    let (skin,source,warnings)=input.texture(key,true,cancel)?;issues.extend(warnings);
+    let mut skin=Arc::unwrap_or_clone(skin);
     let mut native_skin=observation("native-tone-base",source.key,1.);native_skin.width=Some(skin.width);native_skin.height=Some(skin.height);native_skin.applied=true;layers.push(native_skin);
     if skin.width!=1024||skin.height!=2048{issues.push("Native skin has a nonstandard human atlas size; placement is source-dependent".into())}
     if selected>0 {
@@ -177,6 +200,44 @@ pub fn build_reference_atlas_with_limits<'a>(plan:&CharacterPlan,catalog:&'a Cat
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn texture_package(root:&std::path::Path,name:&str,key:ResourceKey,rgba:[u8;4]){
+        let mut png=std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_raw(1,1,rgba.to_vec()).unwrap().write_to(&mut png,image::ImageFormat::Png).unwrap();
+        let payload=png.into_inner();let mut bytes=vec![0u8;96];
+        bytes[..4].copy_from_slice(b"DBPF");bytes[4..8].copy_from_slice(&2u32.to_le_bytes());bytes[8..12].copy_from_slice(&1u32.to_le_bytes());bytes[36..40].copy_from_slice(&1u32.to_le_bytes());bytes.extend(&payload);
+        let offset=bytes.len()as u32;let mut index=0u32.to_le_bytes().to_vec();
+        for value in [key.type_id,key.group_id,(key.instance_id>>32)as u32,key.instance_id as u32,96,0x80000000|payload.len()as u32,payload.len()as u32]{index.extend(value.to_le_bytes());}
+        index.extend(0u16.to_le_bytes());index.extend(1u16.to_le_bytes());
+        bytes[44..48].copy_from_slice(&(index.len()as u32).to_le_bytes());bytes[64..68].copy_from_slice(&offset.to_le_bytes());bytes.extend(index);
+        std::fs::write(root.join(name),bytes).unwrap();
+    }
+    #[test]
+    fn decoded_reuse_requires_same_source_and_preserves_pins_cancellation_and_budget(){
+        let root=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-fixtures").join(format!("atlas-cache-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&root).unwrap();
+        let first=ResourceKey::new(0x00b2d882,0,1);let second=ResourceKey::new(0x00b2d882,0,2);
+        texture_package(&root,"first.package",first,[1,2,3,0]);texture_package(&root,"second.package",second,[4,5,6,255]);
+        let cancel=AtomicBool::new(false);let choices=BTreeMap::new();
+        let catalog=Catalog::scan_roots(&[root],&cancel,|_|{}).unwrap();
+        let resolver=ResourceResolver::new(&catalog,None,&choices,ReadLimits::default(),4096,&cancel);
+        let mut input=Inputs{resolver,pins:vec![],seen:BTreeSet::new(),limit:4,decoded:BTreeMap::new(),decoded_bytes:0};
+        let (original,source,warnings)=input.texture(first,false,&cancel).unwrap();
+        let resource_bytes=input.resolver.bytes;
+        let (reused,reused_source,reused_warnings)=input.texture(first,false,&cancel).unwrap();
+        assert!(Arc::ptr_eq(&original,&reused));assert!(Arc::ptr_eq(&source,&reused_source));
+        assert_eq!(original.rgba,[1,2,3,0]);assert_eq!(warnings,reused_warnings);
+        assert_eq!(input.pins.len(),1);assert_eq!(input.resolver.bytes,resource_bytes);
+        // A matching TGI alone is insufficient, even if another observation
+        // happens to contain identical fields and bytes.
+        input.decoded.get_mut(&first).unwrap().source=Arc::new((*source).clone());
+        let (decoded,_,_)=input.texture(first,false,&cancel).unwrap();
+        assert!(!Arc::ptr_eq(&original,&decoded));assert_eq!(original.rgba,decoded.rgba);
+        let (second_pixels,_,_)=input.texture(second,false,&cancel).unwrap();
+        assert_eq!(second_pixels.rgba,[4,5,6,255]);assert_eq!(input.decoded_bytes,4);assert_eq!(input.decoded.len(),1);
+        assert_eq!(input.pins.len(),2);
+        cancel.store(true,Ordering::Relaxed);
+        assert!(input.texture(first,false,&cancel).unwrap_err().contains("cancelled"));
+    }
     #[test]
     fn shadow_uses_original_red_blue_average_and_preserves_transparent_values(){
         let source=Pixels::new(4,1,vec![0,200,0,255,255,0,255,255,150,0,150,255,9,8,7,0],1024).unwrap();

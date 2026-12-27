@@ -7,6 +7,8 @@ pub mod gpu_vertex;
 pub mod lrle;
 pub mod rig;
 pub mod scan;
+pub mod source_token;
+pub mod source_watch;
 pub mod thumbnail;
 pub mod thumbnail_decode;
 

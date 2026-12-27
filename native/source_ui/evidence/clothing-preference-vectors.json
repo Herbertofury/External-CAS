@@ -1,0 +1,7881 @@
+{
+  "schema": 1,
+  "private_assets_included": false,
+  "native_method_rva": "0033D990",
+  "native_method_sha256": "639da0ecf931e8c8fb4b8b1e8de5d043dad38e8e67d24f29239adbdb16a678e3",
+  "scope": "Original method executes over own arbitrary numeric trait settings; selected profile lookup is a hook. No game/process/OS client code execution. Source profile selection remains caller-owned.",
+  "cases": [
+    {
+      "age_gender": 0,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 0,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 0,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 0,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4096,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4096,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4096,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4096,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8192,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8192,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8192,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8192,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12288,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12288,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12288,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12288,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 1,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 1,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 1,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 1,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4097,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4097,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4097,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4097,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8193,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8193,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8193,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8193,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12289,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12289,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12289,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12289,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4100,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4100,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4100,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4100,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8196,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8196,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8196,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8196,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12292,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12292,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12292,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12292,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 16,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 16,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 16,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 16,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4112,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4112,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4112,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4112,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8208,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8208,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8208,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8208,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12304,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12304,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12304,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12304,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 32,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 32,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 32,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 32,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4128,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4128,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4128,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4128,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8224,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8224,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8224,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8224,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12320,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12320,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12320,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12320,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 64,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 64,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 64,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 64,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4160,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4160,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4160,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4160,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8256,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8256,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8256,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8256,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12352,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12352,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12352,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12352,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 128,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 128,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 128,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 128,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4224,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4224,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4224,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4224,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8320,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8320,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8320,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8320,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12416,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12416,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12416,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12416,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 120,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 120,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 120,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 0,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 120,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4216,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 4216,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4216,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 4216,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8312,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 8312,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8312,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 8312,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12408,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        7,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        11,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 7,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    },
+    {
+      "age_gender": 12408,
+      "traits": [],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        123456
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        7,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        123456,
+        7
+      ],
+      "female_trait": 7,
+      "male_trait": 7,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12408,
+      "traits": [],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 24
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 33
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        0,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        11,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 27
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        123456
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 12288,
+      "original_instructions": 37
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        0,
+        0
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 8192,
+      "original_instructions": 22
+    },
+    {
+      "age_gender": 12408,
+      "traits": [
+        123456,
+        11
+      ],
+      "female_trait": 0,
+      "male_trait": 11,
+      "expected": 4096,
+      "original_instructions": 43
+    }
+  ]
+}

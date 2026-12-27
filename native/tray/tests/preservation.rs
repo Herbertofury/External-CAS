@@ -1,3 +1,7 @@
+use external_cas_tray::part_edit::{
+    NativeOutfitPart, NativeSimReplacement, OutfitEditTarget, OutfitPartEdit, OutfitPartEdits,
+};
+use external_cas_tray::saves::SaveFormSelector;
 use external_cas_tray::*;
 use std::fs;
 use std::path::PathBuf;
@@ -6,6 +10,253 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const META: &str = "0x00000000!0x000000000000004d.trayitem";
 const HOUSE: &str = "0x00000000!0x000000000000004d.householdbinary";
 const PORTRAIT: &str = "0x00000013!0x0000000000000384.sgi";
+
+const TATTOO: NativeOutfitPart = NativeOutfitPart {
+    part_id: 0x9abc_2300_0000_0101,
+    body_type: 0x2d,
+    color_shift: Some(127),
+    object_id: Some(0),
+    layer_id: Some(3),
+};
+const OTHER_TATTOO: NativeOutfitPart = NativeOutfitPart {
+    part_id: 0x9abc_2300_0000_0102,
+    body_type: 0x2d,
+    color_shift: Some(999),
+    object_id: Some(77),
+    layer_id: Some(8),
+};
+const REVISED_TATTOO: NativeOutfitPart = NativeOutfitPart {
+    part_id: 0x9abc_2300_0000_0103,
+    body_type: 0x30,
+    color_shift: Some(u64::MAX),
+    object_id: Some(0x8734_0101),
+    layer_id: Some(948),
+};
+
+fn tattoo_outfit(id: u64, rows: &[NativeOutfitPart], unpacked_first: bool) -> Vec<u8> {
+    let make = |tag, values: Vec<Vec<u8>>, scalar_tag: u8| {
+        let mut value = Vec::new();
+        let mut start = 0;
+        if unpacked_first {
+            value.push(scalar_tag);
+            value.extend(&values[0]);
+            start = 1;
+        }
+        value.extend(blob(78, b"unknown lane metadata"));
+        value.extend(blob(1, &values[start..].concat()));
+        blob(tag, &value)
+    };
+    join(&[
+        integer(1, id),
+        integer(2, 2),
+        make(
+            5,
+            rows.iter()
+                .map(|row| row.part_id.to_le_bytes().to_vec())
+                .collect(),
+            9,
+        ),
+        make(
+            7,
+            rows.iter()
+                .map(|row| vint(u64::from(row.body_type)))
+                .collect(),
+            8,
+        ),
+        blob(353, b"opaque outfit field"),
+        make(
+            12,
+            rows.iter()
+                .map(|row| vint(row.color_shift.unwrap()))
+                .collect(),
+            8,
+        ),
+        make(
+            14,
+            rows.iter()
+                .map(|row| vint(row.object_id.unwrap()))
+                .collect(),
+            8,
+        ),
+        make(
+            15,
+            rows.iter()
+                .map(|row| vint(u64::from(row.layer_id.unwrap())))
+                .collect(),
+            8,
+        ),
+        blob(16, &[1, 2, 3]),
+    ])
+}
+
+fn tattoo_sim(base: &[u8], occult: &[u8]) -> Vec<u8> {
+    let association = join(&[
+        integer(1, 0x2d),
+        integer(2, 0xa220),
+        blob(90, b"custom tattoo provenance"),
+    ]);
+    let occult = join(&[
+        integer(1, 2),
+        blob(21, &blob(1, occult)),
+        blob(23, &association),
+        blob(24, &blob(90, b"occult creator provenance")),
+    ]);
+    let tracker = join(&[integer(1, 3), blob(3, &occult)]);
+    join(&[
+        fixed(1, 123),
+        fixed(4, 999),
+        blob(5, b"Mara"),
+        blob(12, b"original physique"),
+        blob(21, &blob(1, base)),
+        blob(30, &blob(17, &tracker)),
+        blob(75, &association),
+        blob(76, &blob(90, b"base creator provenance")),
+        blob(99, b"opaque Sim field"),
+    ])
+}
+
+fn tattoo_target(draft: &ProjectDraft, form: SaveFormSelector) -> OutfitEditTarget {
+    let appearances = draft.appearance().unwrap();
+    let sim = &appearances[0];
+    let outfit = match form {
+        SaveFormSelector::Base => &sim.base.outfits[0],
+        SaveFormSelector::Occult { index, .. } => &sim.occult_forms[index].outfits[0],
+    };
+    OutfitEditTarget {
+        sim_index: 0,
+        sim_id: sim.sim_id,
+        expected_sim_sha256: sim.base.native.sha256.clone(),
+        form,
+        outfit_index: 0,
+        outfit_id: outfit.outfit_id,
+        expected_outfit_sha256: outfit.native.sha256.clone(),
+    }
+}
+
+#[test]
+fn structural_tattoo_edits_preserve_all_five_lanes_and_tray_bytes() {
+    let fixture = Fixture::new();
+    let original_rows = [TATTOO, OTHER_TATTOO, TATTOO];
+    let base = tattoo_outfit(19, &original_rows, true);
+    let occult = tattoo_outfit(22, &original_rows, true);
+    let original = tattoo_sim(&base, &occult);
+    let bytes = household_with(&family_with_sim(&original), &image_section());
+    let (root, project, mut draft) = draft_household(&fixture, bytes.clone(), "native-part-edit");
+    let base_target = tattoo_target(&draft, SaveFormSelector::Base);
+    let occult_target = tattoo_target(
+        &draft,
+        SaveFormSelector::Occult {
+            index: 0,
+            occult_type: Some(2),
+        },
+    );
+    assert_eq!(draft.outfit_parts(&base_target).unwrap(), original_rows);
+    let batches = [
+        OutfitPartEdits {
+            target: base_target.clone(),
+            edits: vec![
+                OutfitPartEdit::Remove {
+                    index: 0,
+                    expected: TATTOO,
+                },
+                OutfitPartEdit::Replace {
+                    index: 0,
+                    expected: OTHER_TATTOO,
+                    part: REVISED_TATTOO,
+                },
+                OutfitPartEdit::Insert {
+                    index: 1,
+                    part: OTHER_TATTOO,
+                },
+            ],
+        },
+        OutfitPartEdits {
+            target: occult_target,
+            edits: vec![OutfitPartEdit::Remove {
+                index: 2,
+                expected: TATTOO,
+            }],
+        },
+    ];
+    let mut stale = batches.clone();
+    stale[1].target.expected_outfit_sha256.clear();
+    assert!(draft.apply_outfit_part_edits(0, &stale).is_err());
+    assert_eq!(draft_bytes(&draft), bytes);
+    assert!(!draft.can_undo());
+    draft.apply_outfit_part_edits(0, &batches).unwrap();
+    let expected_sim = tattoo_sim(
+        &tattoo_outfit(19, &[REVISED_TATTOO, OTHER_TATTOO, TATTOO], false),
+        &tattoo_outfit(22, &[TATTOO, OTHER_TATTOO], true),
+    );
+    let expected = household_with(&family_with_sim(&expected_sim), &image_section());
+    assert_eq!(draft_bytes(&draft), expected);
+    assert_eq!(draft.revision(), 1);
+    assert!(draft.outfit_parts(&base_target).is_err());
+    draft.undo(1).unwrap();
+    assert_eq!(draft_bytes(&draft), bytes);
+    assert!(!draft.can_undo());
+    draft.redo(2).unwrap();
+    assert_eq!(draft_bytes(&draft), expected);
+    let saved = draft
+        .save_as(&fixture.root.join("native-part-reopened"))
+        .unwrap();
+    assert_eq!(
+        draft_bytes(&ProjectDraft::from_project(&saved).unwrap()),
+        expected
+    );
+    for source in &project.documents {
+        if source.filename != HOUSE {
+            assert_eq!(
+                saved
+                    .documents
+                    .iter()
+                    .find(|doc| doc.filename == source.filename)
+                    .unwrap()
+                    .bytes(),
+                source.bytes()
+            );
+        }
+    }
+    assert_eq!(fs::read(root.join(HOUSE)).unwrap(), bytes);
+}
+
+#[test]
+fn appearance_replacement_rejects_unknown_loss_identity_changes_and_bad_wires() {
+    let fixture = Fixture::new();
+    let outfit = tattoo_outfit(19, &[TATTOO], true);
+    let original = tattoo_sim(&outfit, &outfit);
+    let (_, _, mut draft) = draft_household(
+        &fixture,
+        household_with(&family_with_sim(&original), &image_section()),
+        "native-appearance-edit",
+    );
+    let replacement = |bytes| NativeSimReplacement {
+        sim_index: 0,
+        sim_id: 123,
+        expected_sim_sha256: sha256(&original),
+        bytes,
+    };
+    let mut wrong_sim = original.clone();
+    wrong_sim[1] = 19;
+    let unknown = blob(99, b"opaque Sim field");
+    let without_unknown = original[..original.len() - unknown.len()].to_vec();
+    let bad_wire = [original.clone(), integer(9, 55)].concat();
+    let changed_outfit = tattoo_sim(&tattoo_outfit(19, &[OTHER_TATTOO], true), &outfit);
+    for invalid in [wrong_sim, without_unknown, bad_wire, changed_outfit] {
+        assert!(draft
+            .replace_verified_native_sims(0, &[replacement(invalid)])
+            .is_err());
+        assert_eq!(draft.native_sims().unwrap(), [original.as_slice()]);
+        assert!(!draft.can_undo());
+    }
+    let new = [original.clone(), float(9, 0.375)].concat();
+    draft
+        .replace_verified_native_sims(0, &[replacement(new.clone())])
+        .unwrap();
+    assert_eq!(draft.native_sims().unwrap(), [new.as_slice()]);
+    draft.undo(1).unwrap();
+    assert_eq!(draft.native_sims().unwrap(), [original.as_slice()]);
+}
 
 // Fixture encoders are deliberately independent of the crate's private reader.
 fn vint(mut v: u64) -> Vec<u8> {
@@ -767,6 +1018,156 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn native_export_publishes_only_complete_edited_tray_files_with_unknown_bytes() {
+    let fixture = Fixture::new();
+    let original = fixture.library();
+    let group = scan_library(&original).unwrap().groups.remove(0);
+    let project = create_project(&group, &fixture.root.join("baseline")).unwrap();
+    let mut draft = ProjectDraft::from_project(&project).unwrap();
+    let slot = draft.slots().unwrap().remove(0);
+    draft
+        .apply_slot(0, &slot, 0x99aabbccddeeff00, slot.body_type)
+        .unwrap();
+    let saved = draft.save_as(&fixture.root.join("edited")).unwrap();
+    let export = fixture.root.join("native-export");
+    let receipt = export_native(&saved, &export).unwrap();
+    assert_eq!(receipt.file_count, 3);
+    assert!(receipt.verified);
+    assert_eq!(
+        receipt.bytes_copied,
+        saved
+            .documents
+            .iter()
+            .map(|d| d.bytes().len() as u64)
+            .sum::<u64>()
+    );
+    assert_eq!(serde_json::to_value(&receipt).unwrap()["verified"], true);
+    let scanned = scan_library(&export).unwrap();
+    assert!(scanned.issues.is_empty());
+    assert_eq!(scanned.groups.len(), 1);
+    assert!(scanned.groups[0].missing.is_empty());
+    assert_eq!(scanned.groups[0].paths().len(), receipt.file_count);
+    let exported = fs::read_dir(&export)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(exported.len(), receipt.file_count);
+    for doc in &saved.documents {
+        let output = read_document(&export.join(&doc.filename)).unwrap();
+        assert_eq!(output.sha256, doc.sha256);
+        assert_eq!(output.bytes(), doc.bytes());
+        assert_ne!(doc.filename, "ExternalCasProject.json");
+    }
+    let unknown = b"unknown appearance and genetics";
+    assert!(read_document(&export.join(HOUSE))
+        .unwrap()
+        .bytes()
+        .windows(unknown.len())
+        .any(|window| window == unknown));
+    assert_eq!(fs::read(original.join(HOUSE)).unwrap(), household());
+    assert!(export_native(&saved, &export).is_err());
+}
+
+#[test]
+fn native_export_cancellation_conflicts_and_protected_destinations_leave_no_output() {
+    let fixture = Fixture::new();
+    let original = fixture.library();
+    let group = scan_library(&original).unwrap().groups.remove(0);
+    let project = create_project(&group, &fixture.root.join("baseline")).unwrap();
+    let cancelled = fixture.root.join("cancelled");
+    assert!(matches!(
+        export_native_with_progress(&project, &cancelled, |p| p.stage
+            != SnapshotStage::CopyWritten),
+        Err(TrayError::Cancelled)
+    ));
+    assert!(!cancelled.exists());
+    assert_eq!(
+        fs::read_dir(&fixture.root)
+            .unwrap()
+            .filter(|e| e
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("external-cas-export"))
+            .count(),
+        0
+    );
+    for denied in [
+        project.directory.join("nested"),
+        original.join("native-output"),
+        fixture.root.join("Mods").join("export"),
+    ] {
+        if denied.parent().unwrap().file_name().unwrap() == "Mods" {
+            fs::create_dir(denied.parent().unwrap()).unwrap();
+        }
+        assert!(export_native(&project, &denied).is_err());
+        assert!(!denied.exists());
+    }
+    let existing = fixture.root.join("existing");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("keep"), b"keep").unwrap();
+    assert!(export_native(&project, &existing).is_err());
+    assert_eq!(fs::read(existing.join("keep")).unwrap(), b"keep");
+    let raced = fixture.root.join("raced");
+    assert!(export_native_with_progress(&project, &raced, |p| {
+        if p.stage == SnapshotStage::ReadyToCommit {
+            fs::create_dir(&raced).unwrap();
+            fs::write(raced.join("keep"), b"other caller").unwrap();
+        }
+        true
+    })
+    .is_err());
+    assert_eq!(fs::read(raced.join("keep")).unwrap(), b"other caller");
+    fs::write(original.join(PORTRAIT), b"changed original").unwrap();
+    let changed = fixture.root.join("changed");
+    assert!(export_native(&project, &changed).is_err());
+    assert!(!changed.exists());
+}
+
+#[test]
+fn native_export_refuses_stale_tampered_and_partial_saved_projects() {
+    let fixture = Fixture::new();
+    let original = fixture.library();
+    let group = scan_library(&original).unwrap().groups.remove(0);
+    let project = create_project(&group, &fixture.root.join("baseline")).unwrap();
+    let mut forged = project.clone();
+    forged.manifest.files.pop();
+    assert!(export_native(&forged, &fixture.root.join("forged-session")).is_err());
+    fs::write(
+        project.directory.join("native").join("extra.txt"),
+        b"unlisted",
+    )
+    .unwrap();
+    assert!(export_native(&project, &fixture.root.join("extra-file")).is_err());
+    fs::remove_file(project.directory.join("native").join("extra.txt")).unwrap();
+    let manifest_path = project.directory.join("ExternalCasProject.json");
+    let original_manifest = fs::read(&manifest_path).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&original_manifest).unwrap();
+    json["unrecognized_future_field"] = serde_json::json!(true);
+    fs::write(&manifest_path, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(export_native(&project, &fixture.root.join("unknown-manifest")).is_err());
+    fs::write(&manifest_path, &original_manifest).unwrap();
+    let mut duplicated: serde_json::Value = serde_json::from_slice(&original_manifest).unwrap();
+    let first = duplicated["files"][0].clone();
+    duplicated["files"].as_array_mut().unwrap().push(first);
+    fs::write(&manifest_path, serde_json::to_vec(&duplicated).unwrap()).unwrap();
+    assert!(export_native(&project, &fixture.root.join("duplicate-file")).is_err());
+    fs::write(&manifest_path, &original_manifest).unwrap();
+    fs::remove_file(project.directory.join("native").join(HOUSE)).unwrap();
+    assert!(export_native(&project, &fixture.root.join("missing-file")).is_err());
+    for name in [
+        "forged-session",
+        "extra-file",
+        "unknown-manifest",
+        "duplicate-file",
+        "missing-file",
+    ] {
+        assert!(!fixture.root.join(name).exists());
+    }
+}
+
+#[test]
 fn real_schema_fields_and_distinct_ids_are_projected_without_reencoding() {
     let bytes = household();
     let doc = TrayDocument::from_bytes(HOUSE, bytes.clone()).unwrap();
@@ -1366,4 +1767,105 @@ fn absent_current_outfit_is_not_replaced_by_a_default_preset() {
     assert_eq!(a[0].base.current_outfit_match, None);
     assert_eq!(a[0].base.physique, None);
     assert!(a[0].occult_forms.is_empty());
+}
+
+#[test]
+fn edits_and_history_retain_unselected_document_buffers() {
+    let fixture = Fixture::new();
+    let original = household_with(
+        &family_with_sim(&color_sim(&color_outfit(Some(&blob(1, &[0, 0]))))),
+        &image_section(),
+    );
+    let (_, project, mut draft) = draft_household(&fixture, original, "retain-buffers");
+    let untouched = |draft: &ProjectDraft| {
+        let non_households = draft.documents().iter().filter(|d| d.filename != HOUSE);
+        non_households
+            .map(|d| {
+                (
+                    d.filename.clone(),
+                    d.bytes().as_ptr(),
+                    d.bytes().len(),
+                    d.sha256.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = untouched(&draft);
+    assert!(before.len() >= 2);
+    let entry = draft.color_shifts().unwrap().remove(0);
+    draft
+        .apply_color_shift(
+            0,
+            &entry.slot,
+            Some(0),
+            u64::MAX,
+            MissingColorShiftPolicy::RequireExisting,
+        )
+        .unwrap();
+    assert_eq!(
+        untouched(&draft),
+        before,
+        "color edit copied unrelated files"
+    );
+    let slot = draft.slots().unwrap().remove(0);
+    draft.apply_slot(1, &slot, 300, slot.body_type).unwrap();
+    assert_eq!(
+        untouched(&draft),
+        before,
+        "outfit edit copied unrelated files"
+    );
+    draft.undo(2).unwrap();
+    assert_eq!(untouched(&draft), before, "undo copied unrelated files");
+    draft.redo(3).unwrap();
+    assert_eq!(untouched(&draft), before, "redo copied unrelated files");
+    let saved = draft
+        .save_as(&fixture.root.join("preserved-buffer-save"))
+        .unwrap();
+    for original in project.documents.iter().filter(|d| d.filename != HOUSE) {
+        let roundtrip = saved
+            .documents
+            .iter()
+            .find(|d| d.filename == original.filename)
+            .unwrap();
+        assert_eq!(roundtrip.bytes(), original.bytes());
+        assert_eq!(roundtrip.sha256, original.sha256);
+    }
+}
+
+#[test]
+#[ignore = "manual equivalent-work timing, not a latency threshold"]
+fn benchmark_draft_edits_with_large_untouched_portrait() {
+    use std::time::Instant;
+
+    let fixture = Fixture::new();
+    let root = fixture.library();
+    // A large admitted opaque file exercises the actual untouched-buffer path.
+    let mut portrait = vec![0x57; 16 * 1024 * 1024];
+    portrait[..3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+    fs::write(root.join(PORTRAIT), &portrait).unwrap();
+    let group = scan_library(&root).unwrap().groups.remove(0);
+    let project = create_project(&group, &fixture.root.join("benchmark")).unwrap();
+    assert!(project
+        .documents
+        .iter()
+        .any(|d| d.filename == PORTRAIT && d.bytes().len() == portrait.len()));
+    let mut draft = ProjectDraft::from_project(&project).unwrap();
+    let original = draft_bytes(&draft).to_vec();
+    let expected_slot = draft.slots().unwrap().remove(0);
+    let mut nanos = Vec::new();
+    for _ in 0..30 {
+        let revision = draft.revision();
+        let start = Instant::now();
+        draft
+            .apply_slot(revision, &expected_slot, 300, expected_slot.body_type)
+            .unwrap();
+        draft.undo(revision + 1).unwrap();
+        nanos.push(start.elapsed().as_nanos());
+        assert_eq!(draft_bytes(&draft), original);
+    }
+    nanos.sort_unstable();
+    println!(
+        "30 edit+undo pairs; 16 MiB unrelated portrait; p50={}ns, p95={}ns",
+        nanos[14], nanos[28]
+    );
 }

@@ -22,7 +22,7 @@ pub struct OutfitColorShift {
     pub storage: ColorShiftStorage,
     pub color_list_sha256: Option<String>,
 }
-fn encode(mut v: u64) -> Vec<u8> {
+pub(crate) fn encode(mut v: u64) -> Vec<u8> {
     let mut b = vec![];
     loop {
         let mut q = (v & 127) as u8;
@@ -36,12 +36,12 @@ fn encode(mut v: u64) -> Vec<u8> {
         }
     }
 }
-fn append_blob(out: &mut Vec<u8>, number: u32, payload: &[u8]) {
+pub(crate) fn append_blob(out: &mut Vec<u8>, number: u32, payload: &[u8]) {
     out.extend(encode(((number as u64) << 3) | 2));
     out.extend(encode(payload.len() as u64));
     out.extend(payload);
 }
-fn field_bytes(field: &Field<'_>, payload: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn field_bytes(field: &Field<'_>, payload: &[u8]) -> Result<Vec<u8>> {
     if field.wire != 2 {
         return Err(invalid("Expected native length-delimited field"));
     }
@@ -58,7 +58,7 @@ fn field_bytes(field: &Field<'_>, payload: &[u8]) -> Result<Vec<u8>> {
     out.extend(payload);
     Ok(out)
 }
-fn replace_blob(
+pub(crate) fn replace_blob(
     raw: &[u8],
     number: u32,
     index: usize,
@@ -103,11 +103,7 @@ fn values(raw: &[u8]) -> Result<Vec<(u64, ColorShiftStorage)>> {
     }
     Ok(out)
 }
-fn outfit_raw<'a>(doc: &'a TrayDocument, slot: &OutfitSlot) -> Result<&'a [u8]> {
-    let sims = doc.native_sims()?;
-    let sim = *sims
-        .get(slot.sim_index)
-        .ok_or_else(|| invalid("Native Sim absent"))?;
+fn outfit_raw<'a>(sim: &'a [u8], slot: &OutfitSlot) -> Result<&'a [u8]> {
     let list = outfit_lists(sim)?
         .into_iter()
         .find(|(f, _)| *f == slot.occult_form_index)
@@ -121,10 +117,10 @@ fn outfit_raw<'a>(doc: &'a TrayDocument, slot: &OutfitSlot) -> Result<&'a [u8]> 
         .bytes()
 }
 fn read_shift(
-    doc: &TrayDocument,
+    sim: &[u8],
     slot: &OutfitSlot,
 ) -> Result<(Option<u64>, ColorShiftStorage, Option<String>)> {
-    let raw = outfit_raw(doc, slot)?;
+    let raw = outfit_raw(sim, slot)?;
     let f = fields(raw)?;
     let Some(shifts) = unique(&f, 12)? else {
         return Ok((None, ColorShiftStorage::Absent, None));
@@ -282,7 +278,50 @@ fn edit_document(
             edit_sim(sim, slot, count, value, policy)
         })
     })?;
-    if edited.len() != payload.len()
+    wrap_household_payload(doc, h, &edited)
+}
+
+pub(crate) fn replace_household_sims(
+    doc: &TrayDocument,
+    updates: &BTreeMap<usize, Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let DocumentSummary::Household(h) = &doc.summary else {
+        return Err(invalid("Draft source is not a native household"));
+    };
+    let payload = &doc.bytes()[h.payload_range.clone()];
+    let edited = replace_blob(payload, 1, 0, |account| {
+        let mut result = Vec::with_capacity(account.len());
+        let mut replaced = 0;
+        let mut sim_index = 0;
+        for field in fields(account)? {
+            if field.number == 6 {
+                if let Some(updated) = updates.get(&sim_index) {
+                    result.extend(field_bytes(&field, updated)?);
+                    replaced += 1;
+                } else {
+                    result.extend_from_slice(field.raw);
+                }
+                sim_index += 1;
+            } else {
+                result.extend_from_slice(field.raw);
+            }
+        }
+        if replaced != updates.len() {
+            return Err(invalid(
+                "Native household Sim position changed before editing",
+            ));
+        }
+        Ok(result)
+    })?;
+    wrap_household_payload(doc, h, &edited)
+}
+
+fn wrap_household_payload(
+    doc: &TrayDocument,
+    h: &HouseholdSummary,
+    edited: &[u8],
+) -> Result<Vec<u8>> {
+    if edited.len() != h.payload_range.len()
         && h.version == 2
         && h.embedded_images.is_none()
         && !h.suffix_range.is_empty()
@@ -292,7 +331,7 @@ fn edit_document(
         ));
     }
     let mut out = doc.bytes()[..h.payload_range.start].to_vec();
-    out.extend(&edited);
+    out.extend_from_slice(edited);
     out.extend(&doc.bytes()[h.suffix_range.clone()]);
     let size =
         u32::try_from(out.len() - 4).map_err(|_| invalid("Native household size overflow"))?;
@@ -307,11 +346,11 @@ fn edit_document(
 impl ProjectDraft {
     pub fn color_shifts(&self) -> Result<Vec<OutfitColorShift>> {
         let mut out = vec![];
-        for located in located_slots(&self.documents)? {
+        for located in self.locations.iter() {
             let (value, storage, color_list_sha256) =
-                read_shift(&self.documents[located.document_index], &located.slot)?;
+                read_shift(self.sim_bytes_for_slot(located)?, &located.slot)?;
             out.push(OutfitColorShift {
-                slot: located.slot,
+                slot: located.slot.clone(),
                 value,
                 storage,
                 color_list_sha256,
@@ -330,14 +369,15 @@ impl ProjectDraft {
         missing: MissingColorShiftPolicy,
     ) -> Result<()> {
         self.require_revision(expected_revision)?;
-        let slots = located_slots(&self.documents)?;
+        let slots = &self.locations;
         let located = slots.iter().find(|s| &s.slot == slot).ok_or_else(|| {
             TrayError::Conflict(
                 "Outfit identity/native Sim hash changed; refresh before color edit".into(),
             )
         })?;
-        let doc = &self.documents[located.document_index];
-        let (current, _, _) = read_shift(doc, slot)?;
+        let document_index = located.document_index;
+        let sim = self.sim_bytes_for_slot(located)?;
+        let (current, _, _) = read_shift(sim, slot)?;
         if current != expected_shift {
             return Err(TrayError::Conflict(
                 "Native color-shift value changed".into(),
@@ -355,41 +395,16 @@ impl ProjectDraft {
                     && s.slot.outfit_index == slot.outfit_index
             })
             .count();
-        let updated = edit_document(doc, slot, count, new_shift, missing)?;
-        let before = doc.bytes();
-        let mut prefix = 0;
-        while prefix < before.len().min(updated.len()) && before[prefix] == updated[prefix] {
-            prefix += 1;
-        }
-        let mut suffix = 0;
-        while suffix < before.len() - prefix
-            && suffix < updated.len() - prefix
-            && before[before.len() - 1 - suffix] == updated[updated.len() - 1 - suffix]
-        {
-            suffix += 1;
-        }
-        let change = Change {
-            document_index: located.document_index,
-            offset: prefix,
-            before: before[prefix..before.len() - suffix].to_vec(),
-            after: updated[prefix..updated.len() - suffix].to_vec(),
-            schema_evidence_id: COLOR_SHIFT_SCHEMA_EVIDENCE_ID,
+        let updated = match self.source.native_records() {
+            Some(_) => edit_sim(sim, slot, count, new_shift, missing)?,
+            None => edit_document(
+                &self.documents[document_index],
+                slot,
+                count,
+                new_shift,
+                missing,
+            )?,
         };
-        let history_bytes = self
-            .undo
-            .iter()
-            .map(|c| c.before.len() + c.after.len())
-            .sum::<usize>()
-            .checked_add(change.before.len() + change.after.len())
-            .ok_or_else(|| invalid("Draft history byte overflow"))?;
-        if history_bytes > 128 * 1024 * 1024 {
-            return Err(invalid(
-                "Draft undo budget reached; save-as a new project revision before further edits",
-            ));
-        }
-        self.replace(&change, false)?;
-        self.undo.push(change);
-        self.redo.clear();
-        self.advance_revision()
+        self.update_document(document_index, &updated, COLOR_SHIFT_SCHEMA_EVIDENCE_ID)
     }
 }

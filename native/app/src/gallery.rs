@@ -3,7 +3,7 @@
 use crate::library::{GalleryGroup, Library};
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, TextureHandle, pos2, vec2};
 use external_cas_assets::{
-    ReadLimits,
+    Catalog, ReadLimits,
     thumbnail::{ThumbnailCandidate, ThumbnailModelHint},
 };
 use std::{
@@ -17,28 +17,84 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Key {
-    index: usize,
-    model: Option<bool>,
+pub(crate) enum Key {
+    Wardrobe { index: usize, model: Option<bool> },
+    Review(u64),
 }
-struct Request {
-    epoch: u64,
-    serial: u64,
-    library: Arc<Library>,
-    keys: Vec<Key>,
-    cancel: Arc<AtomicBool>,
-    ctx: egui::Context,
+pub(crate) struct Request {
+    pub(crate) epoch: u64,
+    pub(crate) serial: u64,
+    pub(crate) library: Arc<Library>,
+    pub(crate) keys: Vec<Key>,
+    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) ctx: egui::Context,
 }
-struct Decoded {
-    key: Key,
-    result: Result<(egui::ColorImage, bool, String), String>,
+pub(crate) struct Decoded {
+    pub(crate) key: Key,
+    pub(crate) result: Result<(egui::ColorImage, bool, String), String>,
 }
-struct Batch {
-    epoch: u64,
-    serial: u64,
-    rows: Vec<Decoded>,
+pub(crate) struct Batch {
+    pub(crate) epoch: u64,
+    pub(crate) serial: u64,
+    pub(crate) rows: Vec<Decoded>,
     elapsed_ms: f64,
 }
+
+pub(crate) struct ThumbnailWorker {
+    pub(crate) tx: mpsc::Sender<Request>,
+    pub(crate) rx: mpsc::Receiver<Batch>,
+}
+
+impl ThumbnailWorker {
+    pub(crate) fn start(name: &str) -> std::io::Result<Self> {
+        let (tx, requests) = mpsc::channel::<Request>();
+        let (results, rx) = mpsc::channel();
+        std::thread::Builder::new().name(name.into()).spawn(move || {
+            while let Ok(mut request) = requests.recv() {
+                while let Ok(next) = requests.try_recv() {
+                    request = next;
+                }
+                let start = Instant::now();
+                let rows = if request.cancel.load(Ordering::Relaxed) {
+                    Vec::new()
+                } else {
+                    decode_batch(&request)
+                };
+                let rows = if request.cancel.load(Ordering::Relaxed) {
+                    Vec::new()
+                } else {
+                    rows
+                };
+                // A terminal receipt also releases review's one in-flight slot
+                // after cooperative cancellation.
+                if results.send(Batch {
+                    epoch: request.epoch,
+                    serial: request.serial,
+                    rows,
+                    elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
+                }).is_err() {
+                    break;
+                }
+                request.ctx.request_repaint();
+            }
+        })?;
+        Ok(Self { tx, rx })
+    }
+}
+
+pub(crate) fn paint_thumbnail(painter: &egui::Painter, texture: &TextureHandle, rect: Rect) {
+    let [width, height] = texture.size();
+    let dimensions = vec2(width as f32, height as f32);
+    let scale = (rect.width() / dimensions.x).min(rect.height() / dimensions.y);
+    let destination = Rect::from_center_size(rect.center(), dimensions * scale);
+    painter.image(
+        texture.id(),
+        destination,
+        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+        Color32::WHITE,
+    );
+}
+
 struct CardImage {
     texture: Option<TextureHandle>,
     note: String,
@@ -48,8 +104,7 @@ struct CardImage {
 }
 pub struct Gallery {
     scroll_offset: Option<f32>,
-    tx: mpsc::Sender<Request>,
-    rx: mpsc::Receiver<Batch>,
+    worker: ThumbnailWorker,
     cancel: Arc<AtomicBool>,
     epoch: u64,
     serial: u64,
@@ -65,33 +120,10 @@ pub struct Gallery {
 }
 impl Gallery {
     pub fn new() -> Self {
-        let (tx, requests) = mpsc::channel::<Request>();
-        let (results, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            while let Ok(mut request) = requests.recv() {
-                while let Ok(next) = requests.try_recv() {
-                    request = next;
-                }
-                if request.cancel.load(Ordering::Relaxed) {
-                    continue;
-                }
-                let start = Instant::now();
-                let rows = decode_batch(&request);
-                if !request.cancel.load(Ordering::Relaxed) {
-                    let _ = results.send(Batch {
-                        epoch: request.epoch,
-                        serial: request.serial,
-                        rows,
-                        elapsed_ms: start.elapsed().as_secs_f64() * 1000.,
-                    });
-                    request.ctx.request_repaint();
-                }
-            }
-        });
         Self {
             scroll_offset: None,
-            tx,
-            rx,
+            worker: ThumbnailWorker::start("external-cas-gallery-thumbnails")
+                .expect("start gallery thumbnail worker"),
             cancel: Arc::new(AtomicBool::new(false)),
             epoch: 0,
             serial: 0,
@@ -121,7 +153,7 @@ impl Gallery {
         self.scroll_offset = Some(frame as f32 * 18.);
     }
     fn drain(&mut self, ctx: &egui::Context) {
-        while let Ok(batch) = self.rx.try_recv() {
+        while let Ok(batch) = self.worker.rx.try_recv() {
             if batch.epoch != self.epoch || batch.serial != self.serial {
                 continue;
             }
@@ -132,10 +164,7 @@ impl Gallery {
                     Ok((image, design_only, note)) => {
                         let bytes = image.pixels.len() * 4;
                         let texture = ctx.load_texture(
-                            format!(
-                                "local-thumbnail-{}-{}-{:?}",
-                                self.epoch, row.key.index, row.key.model
-                            ),
+                            format!("local-thumbnail-{}-{:?}", self.epoch, row.key),
                             image,
                             egui::TextureOptions::LINEAR,
                         );
@@ -207,7 +236,7 @@ impl Gallery {
                         let Some(group)=groups.get(row*columns+col)else{break;};
                         let index=selected.filter(|i|group.items.contains(i)).unwrap_or(group.items[0]);
                         let item=&library.items[index];
-                        let key=Key{index,model:self.model}; visible.push(key);
+                        let key=Key::Wardrobe{index,model:self.model}; visible.push(key);
                         let (rect,response)=ui.allocate_exact_size(vec2(width,height),Sense::click());
                         let active=selected.is_some_and(|i|group.items.contains(&i));
                         ui.painter().rect_filled(rect,3,Color32::from_rgb(218,233,239));
@@ -217,11 +246,7 @@ impl Gallery {
                         if let Some(image)=self.cache.get_mut(&key){
                             image.used=self.frame;note=image.note.clone();design_only=image.design_only;
                             if let Some(texture)=&image.texture {
-                                let fit=image_rect.size();
-                                let scale=(fit.x/texture.size()[0] as f32).min(fit.y/texture.size()[1] as f32);
-                                let size=vec2(texture.size()[0] as f32*scale,texture.size()[1] as f32*scale);
-                                let dest=Rect::from_center_size(image_rect.center(),size);
-                                ui.painter().image(texture.id(),dest,Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)),Color32::WHITE);
+                                paint_thumbnail(ui.painter(),texture,image_rect);
                             }else{
                                 ui.painter().text(image_rect.center(),egui::Align2::CENTER_CENTER,"No qualified\nthumbnail",egui::FontId::proportional(11.),Color32::from_rgb(56,85,101));
                             }
@@ -330,7 +355,7 @@ impl Gallery {
             self.requested = missing.clone();
             self.pending = !missing.is_empty();
             if !missing.is_empty() {
-                let _ = self.tx.send(Request {
+                let _ = self.worker.tx.send(Request {
                     epoch: self.epoch,
                     serial: self.serial,
                     library,
@@ -353,7 +378,13 @@ impl Drop for Gallery {
     }
 }
 fn candidates(library: &Library, key: Key) -> Result<(Vec<ThumbnailCandidate>, bool), String> {
-    let item = &library.items[key.index];
+    let (index, model) = match key {
+        Key::Wardrobe { index, model } => (index, model),
+        Key::Review(instance) => {
+            return review_candidates(&library.catalog, instance).map(|rows| (rows, false));
+        }
+    };
+    let item = &library.items[index];
     let choices = library
         .thumbnails
         .choices(&library.catalog, item.source)
@@ -368,7 +399,7 @@ fn candidates(library: &Library, key: Key) -> Result<(Vec<ThumbnailCandidate>, b
     } else {
         choices.exact
     };
-    let gender = key.model.or(match item.gender {
+    let gender = model.or(match item.gender {
         0x10 => Some(true),
         0x20 => Some(false),
         _ => None,
@@ -391,10 +422,33 @@ fn candidates(library: &Library, key: Key) -> Result<(Vec<ThumbnailCandidate>, b
         Ok((candidates, design_only))
     }
 }
+
+fn review_candidates(catalog: &Catalog, instance: u64) -> Result<Vec<ThumbnailCandidate>, String> {
+    // No linear fallback when only the instance is available. A reviewed
+    // library contributes an installed image only for one unambiguous CASP.
+    if !catalog.instance_indexes_ready {
+        return Err("The source catalog has no reviewed instance index.".into());
+    }
+    let (key, provider) = catalog.unique_casp_instance(instance).map_err(|e| e.to_string())?;
+    let (_, entry) = catalog.provider(provider).ok_or("The CASP provider is unavailable.")?;
+    if entry.key != key || entry.deleted() {
+        return Err("The reviewed CASP is unavailable.".into());
+    }
+    let rows = catalog.thumbnail_candidates(instance);
+    if rows.is_empty() {
+        return Err("No installed image is available for this CASP.".into());
+    }
+    if rows.iter().map(|row| row.providers.len()).sum::<usize>() > 32 {
+        return Err("Too many source image variants to qualify this thumbnail.".into());
+    }
+    Ok(rows)
+}
+
 fn decode_batch(request: &Request) -> Vec<Decoded> {
     let choices = request
         .keys
         .iter()
+        .take_while(|_| !request.cancel.load(Ordering::Relaxed))
         .map(|&key| (key, candidates(&request.library, key)))
         .collect::<Vec<_>>();
     let all = choices
@@ -405,12 +459,17 @@ fn decode_batch(request: &Request) -> Vec<Decoded> {
     let inspected = request.library.catalog.inspect_thumbnails(
         &all,
         ReadLimits {
-            max_resource_bytes: 64 * 1024 * 1024,
+            max_resource_bytes: if matches!(request.keys.first(), Some(Key::Review(_))) {
+                8 * 1024 * 1024
+            } else {
+                64 * 1024 * 1024
+            },
         },
         &request.cancel,
     );
     choices.into_iter().map(|(key,choice)|{
         let result=(||{
+            if request.cancel.load(Ordering::Relaxed){return Err("Thumbnail request cancelled".into());}
             let (candidates,design_only)=choice?;
             let inspected=inspected.as_ref().map_err(|e|e.to_string())?;
             let matches=|resource,provider|candidates.iter().any(|c|c.key==resource&&c.providers.contains(&provider));
@@ -423,9 +482,42 @@ fn decode_batch(request: &Request) -> Vec<Decoded> {
             let decoded=external_cas_assets::thumbnail_decode::decode_pinned_thumbnail(&first.bytes,first.payload_sha256,ReadLimits{max_resource_bytes:32*1024*1024},&request.cancel).map_err(|e|e.to_string())?;
             let alpha=decoded.alpha;
             let mut image=image::RgbaImage::from_raw(decoded.width,decoded.height,decoded.rgba).ok_or("Invalid decoded thumbnail dimensions")?;
-            if image.width()>512||image.height()>512{image=image::imageops::thumbnail(&image,512,512);}
+            let edge=if matches!(key,Key::Review(_)){160}else{512};
+            if image.width()>edge||image.height()>edge{image=image::imageops::thumbnail(&image,edge,edge);}
             let note=format!("{} · {} · {:?} · source SHA-256 {}",if design_only{"Related design image; exact swatch may differ"}else{"Exact CASP thumbnail"},first.key,alpha,first.payload_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>());
             Ok((egui::ColorImage::from_rgba_unmultiplied([image.width()as usize,image.height()as usize],image.as_raw()),design_only,note))
         })();Decoded{key,result}
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use external_cas_assets::{ResourceKey, dbpf::CASP, scan::Provider};
+
+    #[test]
+    fn review_instances_require_a_catalog_index() {
+        let mut catalog = Catalog::default();
+        catalog.by_key.insert(
+            ResourceKey::new(CASP, 0, 42),
+            vec![Provider { package_index: 0, entry_index: 0 }],
+        );
+        assert!(review_candidates(&catalog, 42).unwrap_err().contains("no reviewed instance index"));
+    }
+
+    #[test]
+    fn review_instances_refuse_conflicting_groups_and_providers() {
+        let mut catalog = Catalog::default();
+        let primary = ResourceKey::new(CASP, 0, 42);
+        let provider = Provider { package_index: 0, entry_index: 0 };
+        let another_provider = Provider { package_index: 1, entry_index: 0 };
+        catalog.by_key.insert(primary, vec![provider, another_provider]);
+        catalog.rebuild_instance_indexes();
+        assert!(review_candidates(&catalog, 42).unwrap_err().contains("2 providers"));
+
+        catalog.by_key.insert(primary, vec![provider]);
+        catalog.by_key.insert(ResourceKey::new(CASP, 1, 42), vec![another_provider]);
+        catalog.rebuild_instance_indexes();
+        assert!(review_candidates(&catalog, 42).unwrap_err().contains("2 full TGI keys"));
+    }
 }

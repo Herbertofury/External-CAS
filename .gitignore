@@ -1,6 +1,7 @@
 /target/
 /.local/
 **/target-check/
+**/target-fixtures/
 **/target/
 *.pdb
 __pycache__/

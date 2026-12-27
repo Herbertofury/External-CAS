@@ -309,9 +309,96 @@ pub fn simskin_cas_candidate_lighting(
     Ok(output)
 }
 
+/// Additive specular contribution of the installed SimSkinCAS PS3073 candidate
+/// (effect mask 0x390). Inputs are sampled shader values: the specular texel is
+/// from the completed stage-4 plane at main UV, and the cubemap callback uses
+/// the qualified CubeMapTex sampler. A raw CASP image is not that plane.
+pub fn simskin_cas_specular_candidate(
+    normal: [f32; 3],
+    view_vector: [f32; 3],
+    specular_texel: [f32; 4],
+    lighting: &SimSkinCasLighting,
+    key_specular: [f32; 2],
+    sample_cube: impl FnOnce([f32; 3]) -> Result<[f32; 3]>,
+) -> Result<[f32; 3]> {
+    finite(specular_texel.into_iter().chain(key_specular)
+        .chain(lighting.directions[..2].iter().flatten().copied())
+        .chain(lighting.colors[..2].iter().flatten().copied()))?;
+    let n = normalize(normal)?;
+    let v = normalize(view_vector)?;
+    let twice_n_dot_v = 2.0 * dot(n, v);
+    let reflected = std::array::from_fn(|i| n[i] * twice_n_dot_v - v[i]);
+    let cube = sample_cube(reflected)?;
+    finite(cube)?;
+    let [cube_selector, cube_weight, exponent_control, direct_weight] = specular_texel;
+    let weights = std::array::from_fn(|i| (1.0 - (2.0 * cube_selector - i as f32).abs()).max(0.0));
+    let reflected_intensity = dot(cube, weights) * cube_weight;
+    let exponent = 190.0 * exponent_control + 10.0;
+    let key = std::array::from_fn::<_, 2, _>(|i| {
+        let direction = lighting.directions[i][..3].try_into().unwrap();
+        let facing = (100.0 * dot(n, direction)).clamp(0.0, 1.0);
+        let reflection = dot(reflected, direction).clamp(0.0, 1.0);
+        facing * reflection.powf(exponent) * key_specular[i]
+    });
+    let output = std::array::from_fn(|i| {
+        let direct = lighting.colors[0][i] * key[0] + lighting.colors[1][i] * key[1];
+        direct * direct_weight + reflected_intensity
+    });
+    finite(output)?;
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cas_specular_candidate_uses_independent_direct_and_cube_channels() {
+        let light = SimSkinCasLighting {
+            directions: [[0., 0., 1., 0.], [0., 0., -1., 0.], [0.; 4], [0.; 4]],
+            colors: [[0.25, 0.5, 1., 0.], [1.; 4], [0.; 4], [0.; 4]],
+            rim_falloff: [1.; 2],
+            ambient_intensity: [0.; 2],
+        };
+        let run = |texel| {
+            simskin_cas_specular_candidate([0., 0., 1.], [0., 0., 1.], texel, &light, [0.5, 1.], |direction| {
+                assert_eq!(direction, [0., 0., 1.]);
+                Ok([0.125, 0.625, 0.875])
+            }).unwrap()
+        };
+        assert_eq!(run([0.25, 0.5, 1., 0.25]), [0.21875, 0.25, 0.3125]);
+        assert_eq!(run([0.25, 0., 0., 0.25]), [0.03125, 0.0625, 0.125]);
+        assert_eq!(run([0.75, 0.5, 1., 0.]), [0.375; 3]);
+        assert_eq!(run([0.5, 0., 1., 0.]), [0.; 3]);
+    }
+
+    #[test]
+    fn cas_specular_candidate_matches_original_pixel_readback_with_perturbed_tangents() {
+        // Controlled PS3073 WARP samples with black cloth isolate the additive
+        // branch. The fixture colors and vectors are authored test data.
+        let light = SimSkinCasLighting {
+            directions: [[0., 0., 1., 0.], [0., 0.28, 0.96, 0.], [0.; 4], [0.; 4]],
+            colors: [[0.25, 0.5, 1., 0.], [0.875, 0.625, 0.25, 0.], [0.; 4], [0.; 4]],
+            rim_falloff: [1.; 2],
+            ambient_intensity: [0.; 2],
+        };
+        for (normal_texel, scale, tangent, view, specular_texel, expected) in [
+            (
+                [0., 0., 144. / 255., 118. / 255.], 0.55, [0., 1., 0.], [0., 0., 1.],
+                [0.6, 0., 0.42, 0.9], [0.035122238, 0.06998256, 0.1397323],
+            ),
+            (
+                [1., 1., 131. / 255., 142. / 255.], 1.25, [0.6, 0.8, 0.], [0.15, 0.1, -1.],
+                [0.72, 0.8, 0.3, 0.], [0.40416002; 3],
+            ),
+        ] {
+            let normal = simskin_candidate_normal(normal_texel, [0., 0., 1.], tangent, -1., scale).unwrap();
+            let result = simskin_cas_specular_candidate(normal, view, specular_texel, &light, [0.5, 0.875], |direction| {
+                assert!(direction[2].abs() > direction[0].abs().max(direction[1].abs()));
+                Ok(if direction[2] < 0. { [0.13, 0.25, 0.83] } else { [0.72, 0.06, 0.46] })
+            }).unwrap();
+            assert!(result.into_iter().zip(expected).all(|(actual, gpu)| (actual - gpu).abs() < 0.000002));
+        }
+    }
     #[test]
     fn source_uv_defaults_keep_unwritten_cases_and_two_codes_distinct() {
         assert_eq!(

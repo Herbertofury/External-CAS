@@ -3,17 +3,37 @@
 //! The original Scaleform/native-service capability gates remain explicit.
 pub mod actor;
 pub mod bootstrap;
+pub mod camera_areas;
+pub mod display_bindings;
+pub mod equipped_traits;
+pub mod gender_options;
 mod gpu;
+pub mod hashes;
+pub mod localization;
 pub mod menus;
+pub mod occults;
+pub mod preferences;
 mod navigator;
+pub mod pronouns;
 mod source;
 mod source_assets;
 mod source_fonts;
+pub mod skewer_event;
 pub mod static_data;
 pub mod static_images;
+mod portrait_images;
+pub use portrait_images::{ImageRequest,PortraitLayer,PortraitLease,PortraitRequest,PortraitSize};
+pub mod tag_categories;
+pub mod tag_definitions;
+pub mod tags;
+mod text_input_focus;
+pub mod trait_records;
+pub mod voices;
+pub use actor::SourcedStaticReply;
 pub use gpu::{SharedGpu, UiFrame};
 pub use ruffle_core::events::{
-    KeyCode, KeyDescriptor, MouseButton, MouseWheelDelta, PlayerEvent as UiInput,
+    ImeEvent, KeyCode, KeyDescriptor, KeyLocation, LogicalKey, MouseButton, MouseWheelDelta,
+    NamedKey, PhysicalKey, PlayerEvent as UiInput, TextControlCode,
 };
 pub use ruffle_core::external::Value as HostValue;
 use ruffle_core::{
@@ -113,8 +133,17 @@ pub enum RuntimeEvent {
     Denied(String),
     VmError(String),
     EventsDropped(u64),
+    ImageDecodedAndUploaded {
+        request: ImageRequest,
+        dimensions: [u32; 2],
+        source_handlers_clean: bool,
+    },
+    ImageCompletion {
+        request: ImageRequest,
+        result: Result<(), String>,
+    },
     ImageResolved {
-        request: StaticImageRequest,
+        request: ImageRequest,
         pins: Vec<external_cas_fidelity::installed::SourcePin>,
         encoded_png_sha256: String,
     },
@@ -125,9 +154,20 @@ pub(crate) struct Audit(Arc<Mutex<AuditState>>);
 struct AuditState {
     events: VecDeque<RuntimeEvent>,
     vm_errors: u64,
+    unqualified_frame_policies: u64,
+    unqualified_initial_visibility_policies: u64,
+    image_resolved_count: u64,
+    image_decoded_uploaded_count: u64,
+    image_handlers_failed_count: u64,
+    image_finishload_ok_count: u64,
+    image_finishload_failed_count: u64,
     unavailable: BTreeSet<String>,
     dropped: u64,
     initial_pins: Vec<external_cas_fidelity::installed::SourcePin>,
+    image_pin_bytes: usize,
+    resolved_image_requests: BTreeMap<ImageRequest, Option<Arc<AtomicBool>>>,
+    image_completion_brackets: BTreeMap<String, u64>,
+    ready_image_requests: VecDeque<String>,
     image_pins: BTreeMap<
         (std::path::PathBuf, external_cas_assets::ResourceKey, u32),
         external_cas_fidelity::installed::SourcePin,
@@ -136,6 +176,25 @@ struct AuditState {
 #[derive(Clone, Debug)]
 pub struct RuntimeStatus {
     pub vm_errors: u64,
+    /// Source native label acceptance is qualified; its undefined target frame
+    /// is handled by an explicitly unqualified retain-current-frame policy.
+    /// This counter survives event draining and prevents zero errors implying
+    /// visual equivalence. It never represents source initialization success.
+    pub unqualified_frame_policies: u64,
+    /// Source placement is retained when native reads beyond its payload.
+    /// The initial visibility byte is unobserved; no scalar is synthesized.
+    /// This sticky counter prevents claiming complete visual fidelity.
+    pub unqualified_initial_visibility_policies: u64,
+    pub image_resolved_count: u64,
+    pub image_decoded_uploaded_count: u64,
+    pub image_handlers_failed_count: u64,
+    /// Original FinishLoad returned normally, not fabricated waiter completion.
+    pub image_finishload_ok_count: u64,
+    /// Failed image-completion pipelines, including decode/upload failures that
+    /// occur before FinishLoad can be called. This is not a call-count metric.
+    pub image_finishload_failed_count: u64,
+    pub image_pending_correlations: usize,
+    pub image_pending_finishload_callbacks: usize,
     pub unbound_services: Vec<String>,
     pub events_dropped: u64,
     pub complete_gfx_support: bool,
@@ -155,6 +214,7 @@ impl Audit {
                 .replace('/', "\\")
                 .to_ascii_lowercase()
         };
+        let mut additional = BTreeMap::new();
         for pin in pins {
             for accepted in state.initial_pins.iter().chain(state.image_pins.values()) {
                 if provider_key(&accepted.provider_path) == provider_key(&pin.provider_path)
@@ -170,7 +230,23 @@ impl Audit {
                 if previous != pin {
                     return Err("Original static image source changed within this runtime".into());
                 }
+            } else {
+                additional.insert(
+                    key,
+                    pin.provider_path
+                        .as_os_str()
+                        .len()
+                        .saturating_mul(2)
+                        .saturating_add(384),
+                );
             }
+        }
+        let bytes = additional
+            .values()
+            .try_fold(state.image_pin_bytes, |n, size| n.checked_add(*size))
+            .ok_or("Image provenance byte overflow")?;
+        if bytes > 8 * 1024 * 1024 {
+            return Err("Image provenance byte budget exhausted; start a new runtime to retain further pins".into());
         }
         for pin in pins {
             state.image_pins.insert(
@@ -178,13 +254,74 @@ impl Audit {
                 pin.clone(),
             );
         }
+        state.image_pin_bytes = bytes;
         Ok(())
+    }
+    pub(crate) fn accept_image_request(&self, request: &ImageRequest, obsolete: Option<Arc<AtomicBool>>) -> Result<(), String> {
+        if matches!(request,ImageRequest::Portrait(_)) != obsolete.is_some()
+            || obsolete.as_ref().is_some_and(|flag|flag.load(Ordering::Acquire)) {
+            return Err("Image selection or revocation evidence changed".into());
+        }
+        if !request.correlated() {
+            return Ok(());
+        }
+        let mut state = self.0.lock().map_err(|_| "Image completion lock failed")?;
+        if state.resolved_image_requests.contains_key(request) {
+            return Err("Original image correlation is already pending".into());
+        }
+        // Fixed-width identity plus conservative tree/queue allocation charge.
+        // Completed and failed loads retire their charge. Cancelled source
+        // callbacks can remain pending, so exhaustion is explicit rather than
+        // silently discarding a correlation and signalling the wrong load.
+        if state
+            .resolved_image_requests
+            .len()
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(128))
+            .is_none_or(|n| n > 1024 * 1024)
+        {
+            return Err("Image completion metadata byte budget exhausted".into());
+        }
+        state.resolved_image_requests.insert(request.clone(), obsolete);
+        Ok(())
+    }
+    fn pending_image(&self, request: &ImageRequest) -> bool {
+        let Ok(mut state) = self.0.lock() else {return false};
+        match state.resolved_image_requests.get(request) {
+            None => false,
+            Some(Some(flag)) if flag.load(Ordering::Acquire) => {
+                state.resolved_image_requests.remove(request);
+                false
+            }
+            Some(_) => true,
+        }
     }
     pub(crate) fn push(&self, s: String) {
         self.event(RuntimeEvent::Warning(s));
     }
     fn event(&self, e: RuntimeEvent) {
         let mut s = self.0.lock().unwrap();
+        match &e {
+            RuntimeEvent::ImageResolved { .. } => {
+                s.image_resolved_count = s.image_resolved_count.saturating_add(1)
+            }
+            RuntimeEvent::ImageDecodedAndUploaded {
+                source_handlers_clean,
+                ..
+            } => {
+                s.image_decoded_uploaded_count = s.image_decoded_uploaded_count.saturating_add(1);
+                if !source_handlers_clean {
+                    s.image_handlers_failed_count = s.image_handlers_failed_count.saturating_add(1);
+                }
+            }
+            RuntimeEvent::ImageCompletion { result: Ok(_), .. } => {
+                s.image_finishload_ok_count = s.image_finishload_ok_count.saturating_add(1)
+            }
+            RuntimeEvent::ImageCompletion { result: Err(_), .. } => {
+                s.image_finishload_failed_count = s.image_finishload_failed_count.saturating_add(1)
+            }
+            _ => {}
+        }
         if matches!(e, RuntimeEvent::VmError(_)) {
             s.vm_errors += 1;
         }
@@ -207,6 +344,16 @@ impl LogBackend for Audit {
         self.event(RuntimeEvent::Trace(s.into()));
     }
     fn avm_warning(&self, s: &str) {
+        if s.starts_with("SOURCE_GFX_UNQUALIFIED_MISSING_LABEL_FRAME_POLICY ") {
+            let mut state = self.0.lock().unwrap();
+            state.unqualified_frame_policies = state.unqualified_frame_policies.saturating_add(1);
+        }
+        if s.starts_with("SOURCE_GFX_UNQUALIFIED_INITIAL_VISIBILITY ") {
+            let mut state = self.0.lock().unwrap();
+            state.unqualified_initial_visibility_policies = state
+                .unqualified_initial_visibility_policies
+                .saturating_add(1);
+        }
         self.event(RuntimeEvent::Warning(s.into()));
     }
     fn avm_error(&self, s: &str) {
@@ -221,7 +368,7 @@ struct Bridge {
 impl ExternalInterfaceProvider for Bridge {
     fn call_method(
         &self,
-        _: &mut UpdateContext<'_>,
+        context: &mut UpdateContext<'_>,
         bridge: &str,
         args: &[HostValue],
     ) -> HostValue {
@@ -245,7 +392,30 @@ impl ExternalInterfaceProvider for Bridge {
             },
             args: args.to_vec(),
         };
-        let reply = self.host.call(&request);
+        let reply = if request.bridge == HostBridge::CallGameService
+            && matches!(
+                request.name.as_str(),
+                "BindDisplayObject" | "UnbindDisplayObject"
+            ) {
+            match display_bindings::parse(&request) {
+                Ok(operation)
+                    if context
+                        .external_interface
+                        .retained_avm2_value(operation.display_object())
+                        .and_then(|value| value.as_object())
+                        .and_then(|object| object.as_display_object())
+                        .is_some() =>
+                {
+                    self.host.call(&request)
+                }
+                Ok(_) => HostReply::Unavailable(
+                    "Original binding handle is not this runtime's DisplayObject".into(),
+                ),
+                Err(error) => HostReply::Unavailable(error),
+            }
+        } else {
+            self.host.call(&request)
+        };
         let value = match &reply {
             HostReply::Value(v) => v.clone(),
             HostReply::Unavailable(_) => HostValue::Undefined,
@@ -255,6 +425,54 @@ impl ExternalInterfaceProvider for Bridge {
     }
     fn on_callback_available(&self, n: &str) {
         self.audit.event(RuntimeEvent::CallbackAvailable(n.into()));
+    }
+    fn observe_bitmap_load(&self, url: &str) -> bool {
+        let Ok(request) = ImageRequest::parse(url) else {
+            return false;
+        };
+        request.correlated() && self.audit.pending_image(&request)
+    }
+    fn on_bitmap_load_event(&self, url: &str, event: ruffle_core::external::BitmapLoadEvent) {
+        let Ok(request) = ImageRequest::parse(url) else {
+            return;
+        };
+        let Ok(mut state) = self.audit.0.lock() else {
+            return;
+        };
+        match event {
+            ruffle_core::external::BitmapLoadEvent::BeforeScriptComplete { .. } => {
+                let errors = state.vm_errors;
+                state.image_completion_brackets.insert(url.into(), errors);
+            }
+            ruffle_core::external::BitmapLoadEvent::AfterScriptComplete { dimensions } => {
+                let clean = state.image_completion_brackets.remove(url) == Some(state.vm_errors)
+                    && state.resolved_image_requests.get(&request).is_some_and(|flag|
+                        flag.as_ref().is_none_or(|cancel| !cancel.load(Ordering::Acquire)));
+                if clean {
+                    state.ready_image_requests.push_back(url.into());
+                } else {
+                    state
+                        .resolved_image_requests
+                        .remove(&request);
+                }
+                drop(state);
+                self.audit.event(RuntimeEvent::ImageDecodedAndUploaded {
+                    request,
+                    dimensions,
+                    source_handlers_clean: clean,
+                });
+            }
+            ruffle_core::external::BitmapLoadEvent::UploadFailed { reason } => {
+                state
+                    .resolved_image_requests
+                    .remove(&request);
+                drop(state);
+                self.audit.event(RuntimeEvent::ImageCompletion {
+                    request,
+                    result: Err(reason),
+                });
+            }
+        }
     }
     fn get_id(&self) -> Option<String> {
         Some("external-cas-source-ui".into())
@@ -275,6 +493,7 @@ pub struct SourceUiRuntime {
     dpi: f64,
     limits: RuntimeLimits,
     image_cancel: Arc<AtomicBool>,
+    image_finish_function: Option<u64>,
     pub source_pins: Vec<external_cas_fidelity::installed::SourcePin>,
 }
 impl SourceUiRuntime {
@@ -399,6 +618,7 @@ impl SourceUiRuntime {
             dpi,
             limits,
             image_cancel,
+            image_finish_function: None,
             source_pins: bundle.source_pins,
         })
     }
@@ -412,6 +632,61 @@ impl SourceUiRuntime {
             self.limits.preload_slice,
         ));
         p.tick(FloatDuration::from_std(elapsed));
+        drop(p);
+        self.finish_ready_source_images();
+    }
+    fn finish_ready_source_images(&mut self) {
+        let ready = self
+            .audit
+            .0
+            .lock()
+            .map(|mut s| s.ready_image_requests.drain(..).collect::<Vec<_>>())
+            .unwrap_or_default();
+        for url in ready {
+            let Ok(request) = ImageRequest::parse(&url) else {
+                continue;
+            };
+            let result = (|| -> Result<(), String> {
+                if self.image_cancel.load(Ordering::Relaxed) || !self.audit.pending_image(&request) {
+                    return Err("Obsolete source image completion cancelled".into());
+                }
+                let function = if let Some(function) = self.image_finish_function {
+                    function
+                } else {
+                    let HostValue::Avm2Handle(instance) =
+                        self.construct_source_class("olympus.io.AssetLoader", vec![])?
+                    else {
+                        return Err("Original AssetLoader instance unavailable".into());
+                    };
+                    let HostValue::Avm2Handle(class) =
+                        self.get_source_property(instance, "constructor")?
+                    else {
+                        return Err("Original AssetLoader class identity unavailable".into());
+                    };
+                    let HostValue::Avm2Handle(function) =
+                        self.get_source_property(class, "FinishLoad")?
+                    else {
+                        return Err("Original AssetLoader FinishLoad function unavailable".into());
+                    };
+                    self.image_finish_function = Some(function);
+                    function
+                };
+                let result = self.call_retained_function(
+                    function,
+                    vec![HostValue::String(url), HostValue::Bool(true)],
+                )?;
+                if result != HostValue::Undefined {
+                    return Err("Original AssetLoader FinishLoad return type differs".into());
+                }
+                Ok(())
+            })();
+            if let Ok(mut s) = self.audit.0.lock() {
+                s.resolved_image_requests
+                    .remove(&request);
+            }
+            self.audit
+                .event(RuntimeEvent::ImageCompletion { request, result });
+        }
     }
     /// Advance source dependency loading without running its first frame.
     /// Native Function slots can then be bound before original constructors use them.
@@ -582,6 +857,15 @@ impl SourceUiRuntime {
         let s = self.audit.0.lock().unwrap();
         RuntimeStatus {
             vm_errors: s.vm_errors,
+            unqualified_frame_policies: s.unqualified_frame_policies,
+            unqualified_initial_visibility_policies: s.unqualified_initial_visibility_policies,
+            image_resolved_count: s.image_resolved_count,
+            image_decoded_uploaded_count: s.image_decoded_uploaded_count,
+            image_handlers_failed_count: s.image_handlers_failed_count,
+            image_finishload_ok_count: s.image_finishload_ok_count,
+            image_finishload_failed_count: s.image_finishload_failed_count,
+            image_pending_correlations: s.resolved_image_requests.len(),
+            image_pending_finishload_callbacks: s.ready_image_requests.len(),
             unbound_services: s.unavailable.iter().cloned().collect(),
             events_dropped: s.dropped,
             complete_gfx_support: false,
@@ -598,5 +882,113 @@ impl SourceUiRuntime {
 impl Drop for SourceUiRuntime {
     fn drop(&mut self) {
         self.image_cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod image_lifecycle_tests {
+    use super::*;
+    #[test]
+    fn unqualified_frame_policy_count_survives_event_drain_and_is_not_a_vm_success_claim() {
+        let audit = Audit::new();
+        audit.avm_warning("ordinary source warning");
+        audit.avm_warning("SOURCE_GFX_UNQUALIFIED_MISSING_LABEL_FRAME_POLICY own-fixture");
+        let mut state = audit.0.lock().unwrap();
+        assert_eq!(state.unqualified_frame_policies, 1);
+        assert_eq!(state.vm_errors, 0);
+        state.events.clear();
+        assert_eq!(state.unqualified_frame_policies, 1);
+    }
+    #[test]
+    fn unobserved_initial_visibility_survives_event_drain() {
+        let audit = Audit::new();
+        audit.avm_warning("SOURCE_GFX_UNQUALIFIED_INITIAL_VISIBILITY own-fixture");
+        let mut state = audit.0.lock().unwrap();
+        state.events.clear();
+        assert_eq!(state.unqualified_initial_visibility_policies, 1);
+        assert_eq!(state.vm_errors, 0);
+    }
+    struct NoHost;
+    impl UiHost for NoHost {
+        fn call(&self, _: &HostRequest) -> HostReply {
+            HostReply::Unavailable("own fixture".into())
+        }
+    }
+    #[test]
+    fn image_completion_requires_observed_decode_upload_and_clean_original_handlers() {
+        use ruffle_core::external::BitmapLoadEvent;
+        let audit = Audit::new();
+        let bridge = Bridge {
+            host: Arc::new(NoHost),
+            audit: audit.clone(),
+            next: AtomicU64::new(1),
+        };
+        let url = "img://0x7?rid=1";
+        let request = ImageRequest::parse(url).unwrap();
+        assert!(!bridge.observe_bitmap_load(url));
+        audit.accept_image_request(&request, None).unwrap();
+        assert!(bridge.observe_bitmap_load(url));
+        assert!(audit.0.lock().unwrap().ready_image_requests.is_empty());
+        bridge.on_bitmap_load_event(
+            url,
+            BitmapLoadEvent::BeforeScriptComplete { dimensions: [2, 2] },
+        );
+        audit.event(RuntimeEvent::VmError("own original handler failed".into()));
+        bridge.on_bitmap_load_event(
+            url,
+            BitmapLoadEvent::AfterScriptComplete { dimensions: [2, 2] },
+        );
+        assert!(audit.0.lock().unwrap().ready_image_requests.is_empty());
+        assert!(!bridge.observe_bitmap_load(url));
+        audit.accept_image_request(&request, None).unwrap();
+        bridge.on_bitmap_load_event(
+            url,
+            BitmapLoadEvent::BeforeScriptComplete { dimensions: [2, 2] },
+        );
+        bridge.on_bitmap_load_event(
+            url,
+            BitmapLoadEvent::AfterScriptComplete { dimensions: [2, 2] },
+        );
+        assert_eq!(
+            audit
+                .0
+                .lock()
+                .unwrap()
+                .ready_image_requests
+                .front()
+                .map(String::as_str),
+            Some(url)
+        );
+    }
+    #[test]
+    fn cancelled_or_duplicate_image_correlations_cannot_grow_metadata_without_bound() {
+        let audit = Audit::new();
+        let image = |id| ImageRequest::Static(StaticImageRequest {instance:7,request_id:Some(id)});
+        for id in 0..8192 {
+            audit
+                .accept_image_request(&image(id), None)
+                .unwrap();
+        }
+        assert!(
+            audit
+                .accept_image_request(&image(0), None)
+                .unwrap_err()
+                .contains("already pending")
+        );
+        assert!(
+            audit
+                .accept_image_request(&image(8192), None)
+                .unwrap_err()
+                .contains("byte budget")
+        );
+        audit
+            .0
+            .lock()
+            .unwrap()
+            .resolved_image_requests
+            .remove(&image(0));
+        audit
+            .accept_image_request(&image(8192), None)
+            .unwrap();
     }
 }

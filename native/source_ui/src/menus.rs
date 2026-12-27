@@ -21,9 +21,34 @@ pub struct CriterionContext {
     /// Source criterion names (e.g. is_new_sim, is_mannequin,
     /// is_full_edit_mode). An absent observation is an explicit error.
     pub booleans: BTreeMap<String, bool>,
-    /// Explicitly resolved source pack capabilities, not account entitlement.
+    /// Members satisfying all three original source pack-state bits.
+    /// An installed filesystem scope alone does not establish this set.
     /// None means unknown; an observed empty set remains distinct.
     pub available_packs: Option<BTreeSet<i64>>,
+    /// Explicit External CAS policy: user-authorized assets actually available
+    /// in the configured source scope. This is not native EA entitlement state.
+    /// Exactly one pack policy may be supplied; both is a configuration error.
+    pub authorized_asset_packs: Option<BTreeSet<i64>>,
+}
+/// Original menu context uses the active occult TYPE when the director is
+/// editing an alternate form, and zero for the base form. This is neither a
+/// persistence-vector index nor the UI's 0/1 occultLayer. The caller must have
+/// verified its selected native form and the presence of an alternate record.
+pub fn active_occult_form(
+    selected_alternate: Option<bool>,
+    alternate_available: Option<bool>,
+    active_occult_type: Option<u32>,
+) -> Result<i32, String> {
+    match selected_alternate {
+        Some(false) => Ok(0),
+        Some(true) => {
+            if alternate_available != Some(true) {
+                return Err("Selected alternate native form is absent or unobserved".into());
+            }
+            Ok(active_occult_type.ok_or("Active native occult type unobserved")? as i32)
+        }
+        None => Err("Native editor form selection unobserved".into()),
+    }
 }
 pub struct CasMenuSnapshot {
     pub pin: SourcePin,
@@ -245,10 +270,13 @@ impl CasMenuSnapshot {
                 .unwrap_or(1);
             self.enum_list(target)?.contains(&i64::from(selected))
         } else if hash == fnv1("allowed_packs") {
-            let packs = context
-                .available_packs
-                .as_ref()
-                .ok_or("Source pack capability context unobserved")?;
+            let packs = match (&context.available_packs, &context.authorized_asset_packs) {
+                (Some(_), Some(_)) => {
+                    return Err("Native and authorized-asset pack policies conflict".into());
+                }
+                (Some(packs), None) | (None, Some(packs)) => packs,
+                (None, None) => return Err("Source pack capability context unobserved".into()),
+            };
             self.enum_list(target)?.iter().any(|id| packs.contains(id))
         } else {
             let name = ["is_mannequin", "is_new_sim", "is_full_edit_mode"]
@@ -384,11 +412,68 @@ impl CasMenuSnapshot {
         }
         Ok(obj([("menu_items", V::List(items))]))
     }
+    /// Native421D70 uses the same menu criteria, then requires a nonempty
+    /// source occult vector. It does not filter the Sim's stored occult mask.
+    pub fn available_occults(
+        &self,
+        context: &CriterionContext,
+        tracker: &crate::occults::OccultTrackerSnapshot,
+    ) -> Result<V, String> {
+        let mut items = Vec::new();
+        for entry in vector(field(self.root()?, "CAS_ADD_SIM_MENU_DATA")?)? {
+            let data = field(entry, "data")?;
+            if !self.eligible(data, context)? {
+                continue;
+            }
+            let flags = field(data, "occult_type")?;
+            if vector(flags)?.is_empty() {
+                continue;
+            }
+            let kind = Self::flags(flags)?;
+            items.push(obj([
+                ("icon", self.icon(field(data, "icon")?)?),
+                ("icon_selected", self.icon(field(data, "icon_selected")?)?),
+                (
+                    "tooltip",
+                    obj([("hash", V::Number(number(field(data, "tooltip")?)? as f64))]),
+                ),
+                (
+                    "occult_name",
+                    obj([("hash", V::Number(f64::from(tracker.name_hash(kind)?)))]),
+                ),
+                ("occult_type", V::Number(f64::from(kind))),
+            ]));
+        }
+        Ok(obj([("avail_occult", V::List(items))]))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_form_matches_original_director_selection_vectors() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../evidence/active-occult-form-vectors.json"))
+                .unwrap();
+        assert_eq!(vectors["case_count"], 24);
+        for case in vectors["cases"].as_array().unwrap() {
+            assert_eq!(
+                active_occult_form(
+                    Some(case["selected_alternate"].as_bool().unwrap()),
+                    Some(true),
+                    Some(case["active_occult_type"].as_u64().unwrap() as u32)
+                )
+                .unwrap(),
+                case["expected"].as_i64().unwrap() as i32
+            );
+        }
+        assert_eq!(active_occult_form(Some(false), None, None).unwrap(), 0);
+        assert!(active_occult_form(None, Some(true), Some(4)).is_err());
+        assert!(active_occult_form(Some(true), None, Some(4)).is_err());
+        assert!(active_occult_form(Some(true), Some(false), Some(4)).is_err());
+        assert!(active_occult_form(Some(true), Some(true), None).is_err());
+    }
     fn fixture(
         name: &str,
         values: &[i64],
@@ -495,6 +580,19 @@ mod tests {
             ..Default::default()
         };
         assert!(s.criterion(&d, &c).unwrap());
+    }
+    #[test]
+    fn authorized_assets_are_an_explicit_separate_policy_and_conflicts_fail() {
+        let (s, d) = fixture("allowed_packs", &[3, 17], None, false);
+        let mut context = CriterionContext {
+            authorized_asset_packs: Some(BTreeSet::from([17])),
+            ..Default::default()
+        };
+        assert!(s.criterion(&d, &context).unwrap());
+        context.authorized_asset_packs = Some(BTreeSet::new());
+        assert!(!s.criterion(&d, &context).unwrap());
+        context.available_packs = Some(BTreeSet::from([3]));
+        assert!(s.criterion(&d, &context).unwrap_err().contains("conflict"));
     }
     #[test]
     fn truncated_pointers_vectors_and_mutated_retained_cells_fail() {

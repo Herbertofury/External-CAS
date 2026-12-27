@@ -2,7 +2,9 @@
 //! pass states are never repaired or replaced with invented material defaults.
 use super::*;
 use external_cas_shader::PixelBindings;
-use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_SRV_DIMENSION_TEXTURECUBE,
+};
 
 pub struct OriginalProgram {
     pub vertex: OriginalVertexShader,
@@ -34,6 +36,7 @@ pub struct OriginalConstants {
 pub struct OriginalTexture {
     view: ID3D11ShaderResourceView,
     bridge_id: u64,
+    cube: bool,
 }
 pub struct OriginalSampler {
     state: ID3D11SamplerState,
@@ -263,19 +266,45 @@ impl OriginalShaderBridge {
         format: PlaneFormat,
         bytes: &[u8],
     ) -> Result<OriginalTexture> {
+        self.create_material_texture(size, format, &[bytes], false)
+    }
+
+    /// Uploads the original single-mip BC1 faces in DDS order. The caller
+    /// supplies the source sampler's UNORM or sRGB view explicitly.
+    pub fn create_bc1_specular_cube(
+        &self,
+        edge: u32,
+        format: PlaneFormat,
+        faces: [&[u8]; 6],
+    ) -> Result<OriginalTexture> {
+        if !matches!(format, PlaneFormat::Bc1 | PlaneFormat::Bc1Srgb)
+            || edge < 4 || !edge.is_power_of_two()
+        {
+            return Err("Original specular cube requires square aligned BC1 faces".into());
+        }
+        self.create_material_texture([edge; 2], format, &faces, true)
+    }
+
+    fn create_material_texture(
+        &self,
+        size: [u32; 2],
+        format: PlaneFormat,
+        slices: &[&[u8]],
+        cube: bool,
+    ) -> Result<OriginalTexture> {
         if size.iter().any(|&v| v == 0 || v > 16384) {
             return Err("Original plane extent invalid".into());
         }
         let (format, block, block_bytes) = format.storage();
         let pitch = size[0].div_ceil(block) * block_bytes;
-        if bytes.len() != pitch as usize * size[1].div_ceil(block) as usize {
+        if slices.iter().any(|bytes| bytes.len() != pitch as usize * size[1].div_ceil(block) as usize) {
             return Err("Original plane storage extent differs from explicit format".into());
         }
         let description = D3D11_TEXTURE2D_DESC {
             Width: size[0],
             Height: size[1],
             MipLevels: 1,
-            ArraySize: 1,
+            ArraySize: slices.len() as u32,
             Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
@@ -283,29 +312,38 @@ impl OriginalShaderBridge {
             },
             Usage: D3D11_USAGE_IMMUTABLE,
             BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            MiscFlags: if cube { D3D11_RESOURCE_MISC_TEXTURECUBE.0 as u32 } else { 0 },
             ..Default::default()
         };
-        let initial = D3D11_SUBRESOURCE_DATA {
-            pSysMem: bytes.as_ptr().cast(),
-            SysMemPitch: pitch,
-            ..Default::default()
-        };
+        let mut initial = [D3D11_SUBRESOURCE_DATA::default(); 6];
+        for (subresource, bytes) in initial.iter_mut().zip(slices) {
+            subresource.pSysMem = bytes.as_ptr().cast();
+            subresource.SysMemPitch = pitch;
+        }
         let mut texture = None;
         unsafe {
             self.device
-                .CreateTexture2D(&description, Some(&initial), Some(&mut texture))
+                .CreateTexture2D(&description, Some(initial.as_ptr()), Some(&mut texture))
         }
         .map_err(error)?;
         let texture = texture.ok_or("No original material texture")?;
         let mut view = None;
+        let cube_view = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D_SRV_DIMENSION_TEXTURECUBE,
+            Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                TextureCube: D3D11_TEXCUBE_SRV { MostDetailedMip: 0, MipLevels: 1 },
+            },
+        };
         unsafe {
             self.device
-                .CreateShaderResourceView(&texture, None, Some(&mut view))
+                .CreateShaderResourceView(&texture, cube.then_some(&cube_view as *const _), Some(&mut view))
         }
         .map_err(error)?;
         Ok(OriginalTexture {
             view: view.ok_or("No original plane SRV")?,
             bridge_id: self.bridge_id,
+            cube,
         })
     }
     pub fn create_sampler(&self, description: &D3D11_SAMPLER_DESC) -> Result<OriginalSampler> {
@@ -594,6 +632,12 @@ fn validate_draw(owner: u64, draw: &OriginalDraw<'_>) -> Result<()> {
     for (slot, plane) in draw.textures {
         if *slot > 127 || plane.bridge_id != owner || !seen.insert(*slot) {
             return Err("Foreign/duplicate/out-of-range original texture".into());
+        }
+        if draw.program.pixel.source_reference == 3073
+            && draw.program.pixel.source_sha256 == crate::specular::PIXEL_SHA256
+            && *slot < 8 && plane.cube != (*slot == 6)
+        {
+            return Err(format!("Verified SimSkinCAS texture dimension differs at slot{slot}"));
         }
     }
     for texture in &draw.program.pixel_bindings.textures {

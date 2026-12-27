@@ -38,11 +38,16 @@ pub struct PackagePriority {
     pub priority: i32,
     pub rules: Vec<PriorityRule>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopeIssue {
     pub path: PathBuf,
     pub line: Option<usize>,
     pub detail: String,
+    /// The condition remains unevaluated. This snapshot proves both outcomes
+    /// have identical inventory only for pure local PackedFile blocks with no
+    /// matching directory entries. New candidates invalidate revalidation.
+    pub qualified_inert: bool,
+    pub matched_paths: Vec<PathBuf>,
 }
 #[derive(Clone, Debug)]
 pub struct GameInstallScope {
@@ -111,12 +116,7 @@ pub struct PolicyChoices {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-fn plain(path: &Path) -> Result<(), ScopeError> {
-    for p in path.ancestors() {
-        if p.as_os_str().is_empty() {
-            continue;
-        }
-        let md = fs::symlink_metadata(p).map_err(|e| ScopeError::Io(e.to_string()))?;
+fn plain_node(md: &fs::Metadata) -> Result<(), ScopeError> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
@@ -131,11 +131,69 @@ fn plain(path: &Path) -> Result<(), ScopeError> {
                 "Linked config/package paths are unsupported".into(),
             ));
         }
-    }
     Ok(())
 }
-fn read_config(path: &Path) -> Result<(String, ConfigObservation), ScopeError> {
-    plain(path)?;
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirectoryStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(windows)]
+    attributes: u32,
+}
+impl DirectoryStamp {
+    fn from(md: &fs::Metadata) -> Self {
+        Self {
+            len: md.len(), modified: md.modified().ok(), created: md.created().ok(),
+            #[cfg(windows)]
+            attributes: {use std::os::windows::fs::MetadataExt; md.file_attributes()},
+        }
+    }
+}
+/// One inventory pass, never a cache across discover/revalidate calls. Every
+/// source leaf is inspected fresh. Shared ancestor directories are checked
+/// once while walking and again, fresh, before publishing the inventory.
+#[derive(Default)]
+struct PlainPaths { directories: BTreeMap<PathBuf, DirectoryStamp>, scope_root: Option<PathBuf> }
+impl PlainPaths {
+    fn same_directory(&self, path: &Path, before: &DirectoryStamp, after: &DirectoryStamp) -> bool {
+        if self.scope_root.as_ref().is_some_and(|root| !path.starts_with(root)) {
+            // Siblings outside the selected install may change normally. They
+            // cannot alter this inventory; still check ancestor identity and
+            // reparse attributes fresh before publication.
+            before.created == after.created && {
+                #[cfg(windows)] {before.attributes == after.attributes}
+                #[cfg(not(windows))] {true}
+            }
+        } else { before == after }
+    }
+    fn check(&mut self, path: &Path) -> Result<(), ScopeError> {
+        for (position, p) in path.ancestors().enumerate() {
+            if p.as_os_str().is_empty() || (position != 0 && self.directories.contains_key(p)) { continue; }
+            let md = fs::symlink_metadata(p).map_err(|e| ScopeError::Io(e.to_string()))?;
+            plain_node(&md)?;
+            if md.is_dir() {
+                let stamp = DirectoryStamp::from(&md);
+                if let Some(previous) = self.directories.get(p) {
+                    if !self.same_directory(p, previous, &stamp) { return Err(ScopeError::Changed(format!("Directory changed during inventory: {}", p.display()))); }
+                } else { self.directories.insert(p.to_path_buf(), stamp); }
+            }
+        }
+        Ok(())
+    }
+    fn finish(&self) -> Result<(), ScopeError> {
+        for (path, expected) in &self.directories {
+            let md = fs::symlink_metadata(path).map_err(|e| ScopeError::Io(e.to_string()))?;
+            plain_node(&md)?;
+            if !md.is_dir() || !self.same_directory(path, expected, &DirectoryStamp::from(&md)) {
+                return Err(ScopeError::Changed(format!("Directory changed during inventory: {}", path.display())));
+            }
+        }
+        Ok(())
+    }
+}
+fn read_config(path: &Path, paths: &mut PlainPaths) -> Result<(String, ConfigObservation), ScopeError> {
+    paths.check(path)?;
     let before = fs::metadata(path).map_err(|e| ScopeError::Io(e.to_string()))?;
     if !before.is_file() || before.len() > MAX_CONFIG as u64 {
         return Err(ScopeError::Invalid("Config extent exceeds bound".into()));
@@ -158,6 +216,131 @@ fn read_config(path: &Path) -> Result<(String, ConfigObservation), ScopeError> {
             bytes: bytes.len(),
         },
     ))
+}
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    fn fixture() -> PathBuf {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-fixtures").join(format!("scope-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        for directory in ["Data/Client", "Data/Simulation", "EP01"] {fs::create_dir_all(root.join(directory)).unwrap();}
+        fs::write(root.join("Data/Client/Resource.cfg"), "Priority 10\nPackedFile *.package\n").unwrap();
+        fs::write(root.join("Data/Simulation/Resource.cfg"), "Priority 10\nPackedFile *.package\n").unwrap();
+        fs::write(root.join("Data/Client/Base.package"), b"").unwrap();
+        fs::write(root.join("EP01/ResourceClient.cfg"), "Priority 20\nPackedFile *.package\n").unwrap();
+        fs::write(root.join("EP01/ResourceSimulation.cfg"), "Priority 30\nPackedFile *.package\n").unwrap();
+        fs::write(root.join("EP01/Pack.package"), b"").unwrap();
+        root
+    }
+    fn directory_file(path: &Path) -> fs::File {
+        let mut options = fs::OpenOptions::new(); options.read(true).write(true);
+        #[cfg(windows)] {use std::os::windows::fs::OpenOptionsExt; options.custom_flags(0x02000000);}
+        #[cfg(not(windows))] {options.write(false);}
+        options.open(path).unwrap()
+    }
+    #[test]
+    fn shared_inventory_keeps_both_config_rules_and_fresh_same_timestamp_discovery() {
+        let root = fixture();let scope = GameInstallScope::discover(&root).unwrap();
+        assert_eq!(scope.packages.len(),2);
+        let pack = scope.packages.iter().find(|p|p.path.file_name().unwrap()=="Pack.package").unwrap();
+        assert_eq!(pack.priority,30);assert_eq!(pack.rules.len(),2);
+        let config = root.join("Data/Client/Resource.cfg");let stamp = fs::metadata(&config).unwrap().modified().unwrap();
+        fs::write(&config,"Priority 11\nPackedFile *.package\n").unwrap();
+        fs::File::options().write(true).open(&config).unwrap().set_times(fs::FileTimes::new().set_modified(stamp)).unwrap();
+        assert!(scope.revalidate().is_err());
+        let scope = GameInstallScope::discover(&root).unwrap();
+        let directory = root.join("Data/Client");let stamp = fs::metadata(&directory).unwrap().modified().unwrap();
+        fs::write(directory.join("Added.package"),b"").unwrap();
+        directory_file(&directory).set_times(fs::FileTimes::new().set_modified(stamp)).unwrap();
+        assert!(scope.revalidate().is_err());
+        assert_eq!(GameInstallScope::discover(&root).unwrap().packages.len(),3);
+        let scope = GameInstallScope::discover(&root).unwrap();let stamp = fs::metadata(&root).unwrap().modified().unwrap();
+        fs::create_dir_all(root.join("EP02")).unwrap();
+        fs::write(root.join("EP02/ResourceClient.cfg"),"Priority 40\nPackedFile *.package\n").unwrap();
+        fs::write(root.join("EP02/New.package"),b"").unwrap();
+        directory_file(&root).set_times(fs::FileTimes::new().set_modified(stamp)).unwrap();
+        assert!(scope.revalidate().is_err());
+        assert_eq!(GameInstallScope::discover(&root).unwrap().packages.len(),4);
+    }
+    #[test]
+    fn final_ancestor_check_rejects_changes_after_ancestor_reuse() {
+        let root = fixture();let directory = root.join("Data/Client");let mut paths = PlainPaths{scope_root:Some(root.clone()),..PlainPaths::default()};
+        paths.check(&directory.join("Base.package")).unwrap();
+        paths.check(&directory.join("Resource.cfg")).unwrap();
+        let stamp = fs::metadata(&directory).unwrap().modified().unwrap();
+        directory_file(&directory).set_times(fs::FileTimes::new().set_modified(stamp+std::time::Duration::from_secs(2))).unwrap();
+        assert!(matches!(paths.finish(),Err(ScopeError::Changed(_))));
+    }
+    #[test]
+    fn unrelated_sibling_inventory_changes_do_not_invalidate_selected_scope() {
+        let root=fixture();let selected=root.join("Selected");fs::create_dir(&selected).unwrap();
+        fs::write(selected.join("source.package"),b"").unwrap();
+        let mut paths=PlainPaths{scope_root:Some(selected.clone()),..PlainPaths::default()};
+        paths.check(&selected.join("source.package")).unwrap();
+        let stamp=fs::metadata(&root).unwrap().modified().unwrap();
+        fs::write(root.join("unrelated-file"),b"").unwrap();
+        directory_file(&root).set_times(fs::FileTimes::new().set_modified(stamp+std::time::Duration::from_secs(2))).unwrap();
+        paths.finish().unwrap();
+    }
+    #[test]
+    fn absent_pure_conditional_is_inert_but_later_candidate_invalidates_snapshot() {
+        let root=fixture();let directory=root.join("Data/Client");
+        fs::write(directory.join("Resource.cfg"),"Priority 10\nPackedFile Base.package\nSelect CONSOLETRAY\nPackedFile ConsoleTray.package\nEnd\n").unwrap();
+        let scope=GameInstallScope::discover(&root).unwrap();
+        assert_eq!(scope.issues.len(),1);assert!(scope.issues[0].qualified_inert);
+        assert!(scope.issues[0].matched_paths.is_empty());
+        assert!(scope.issues[0].detail.contains("CONSOLETRAY"));
+        let catalog=Catalog::default();
+        assert_eq!(scope.prepare(&catalog).unwrap().coverage.unqualified_config_directives,0);
+        let known=scope.packages.iter().map(|p|(p.path.clone(),p.priority,p.rules.len())).collect::<Vec<_>>();
+        let stamp=fs::metadata(&directory).unwrap().modified().unwrap();
+        fs::write(directory.join("ConsoleTray.package"),b"").unwrap();
+        directory_file(&directory).set_times(fs::FileTimes::new().set_modified(stamp)).unwrap();
+        assert!(matches!(scope.revalidate(),Err(ScopeError::Changed(_))));
+        let current=GameInstallScope::discover(&root).unwrap();
+        assert_eq!(current.packages.iter().map(|p|(p.path.clone(),p.priority,p.rules.len())).collect::<Vec<_>>(),known);
+        assert!(!current.issues[0].qualified_inert);assert_eq!(current.issues[0].matched_paths.len(),1);
+        assert_eq!(current.issues[0].matched_paths[0].file_name().unwrap(),"ConsoleTray.package");
+        assert_eq!(current.prepare(&catalog).unwrap().coverage.unqualified_config_directives,1);
+    }
+    #[test]
+    fn stateful_nested_unknown_and_nonlocal_conditions_remain_unqualified() {
+        let observation=ConfigObservation{path:PathBuf::from("fixture.cfg"),sha256:"fixture".into(),bytes:0};
+        for block in [
+            "Select RUNTIME\nPriority 900\nPackedFile Missing.package\nEnd\n",
+            "Select RUNTIME\nUnknownCommand yes\nEnd\n",
+            "Select RUNTIME\nSelect NESTED\nPackedFile Missing.package\nEnd\nEnd\n",
+            "Select RUNTIME\nPackedFile ../Missing.package\nEnd\n",
+            "Select RUNTIME\nPackedFile %OTHER%.package\nEnd\n",
+            "Select RUNTIME\nPackedFile Missing.package\n",
+        ] {
+            let mut issues=Vec::new();let compiled=parse_rules(block,&observation,&mut issues);
+            assert!(!compiled.conditions.is_empty());
+            assert!(compiled.conditions.iter().all(|c|!c.pure_file_block),"{block}");
+            assert!(issues.iter().all(|i|!i.qualified_inert));
+        }
+        let root=fixture();let directory=root.join("Data/Client");
+        fs::write(directory.join("Resource.cfg"),"Priority 10\nPackedFile Base.package\nSelect CONSOLETRAY\nPackedFile ConsoleTray.package\nEnd\n").unwrap();
+        fs::create_dir(directory.join("ConsoleTray.package")).unwrap();
+        let scope=GameInstallScope::discover(&root).unwrap();
+        assert!(!scope.issues[0].qualified_inert);assert_eq!(scope.issues[0].matched_paths.len(),1);
+    }
+    #[test]
+    fn fresh_leaf_and_ancestor_checks_reject_reparse_paths() {
+        let root = fixture();let target = root.join("Data/Client");let link = root.join("Linked");
+        #[cfg(windows)] {
+            // Keep the command constant. In particular, cmd interprets the slash in
+            // a PathBuf built from "Data/Client" as a switch on Windows.
+            let output=std::process::Command::new("cmd").current_dir(&root)
+                .args(["/d","/c","mklink","/J","Linked",r"Data\Client"]).output().unwrap();
+            assert!(output.status.success(),"junction creation failed: {}",String::from_utf8_lossy(&output.stderr));
+        }
+        #[cfg(unix)] std::os::unix::fs::symlink(&target,&link).unwrap();
+        let mut paths=PlainPaths{scope_root:Some(root.clone()),..PlainPaths::default()};paths.check(&target.join("Base.package")).unwrap();
+        assert!(matches!(paths.check(&link),Err(ScopeError::Invalid(_))));
+        assert!(matches!(paths.check(&link.join("Base.package")),Err(ScopeError::Invalid(_))));
+        paths.directories.insert(link,DirectoryStamp::from(&fs::metadata(&target).unwrap()));
+        assert!(matches!(paths.finish(),Err(ScopeError::Invalid(_))));
+    }
 }
 fn is_pack_name(name: &str) -> bool {
     let b = name.as_bytes();
@@ -199,6 +382,14 @@ fn glob(pattern: &str, name: &str) -> bool {
 struct CompiledRules {
     rules: Vec<PriorityRule>,
     blocked_patterns: Vec<String>,
+    conditions: Vec<ConditionalInventory>,
+}
+struct ConditionalInventory { issue_index: usize, pure_file_block: bool, patterns: Vec<String> }
+fn local_pattern(pattern: &str) -> bool {
+    pattern.is_ascii() && !pattern.contains("..") && !pattern.chars().any(|c|matches!(c,'\\'|'/'|':'))
+}
+fn inert_inventory_pattern(pattern: &str) -> bool {
+    local_pattern(pattern) && pattern.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-*?".contains(&c))
 }
 fn parse_rules(
     text: &str,
@@ -210,6 +401,8 @@ fn parse_rules(
     let mut conditional = 0usize;
     let mut valid = true;
     let mut blocked_patterns = Vec::new();
+    let mut conditions: Vec<ConditionalInventory> = Vec::new();
+    let mut active_conditions: Vec<usize> = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let trimmed = line.split('#').next().unwrap_or("").trim();
         if trimmed.is_empty() {
@@ -219,6 +412,10 @@ fn parse_rules(
         let command = parts.next().unwrap();
         let args = parts.collect::<Vec<_>>();
         if command.eq_ignore_ascii_case("Select") {
+            for &active in &active_conditions { conditions[active].pure_file_block = false; }
+            let condition_index=conditions.len();
+            conditions.push(ConditionalInventory{issue_index:issues.len(),pure_file_block:conditional==0&&args.len()==1,patterns:Vec::new()});
+            active_conditions.push(condition_index);
             conditional += 1;
             issues.push(ScopeIssue {
                 path: observation.path.clone(),
@@ -227,25 +424,37 @@ fn parse_rules(
                     "Conditional config retained but not evaluated: {}",
                     args.join(" ")
                 ),
+                qualified_inert: false, matched_paths: Vec::new(),
             });
             continue;
         }
         if command.eq_ignore_ascii_case("End") {
+            if !args.is_empty() { for &active in &active_conditions { conditions[active].pure_file_block=false; } }
             if conditional == 0 {
                 valid = false;
                 issues.push(ScopeIssue {
                     path: observation.path.clone(),
                     line: Some(index + 1),
                     detail: "Unmatched End directive".into(),
+                    qualified_inert: false, matched_paths: Vec::new(),
                 });
             } else {
                 conditional -= 1;
+                active_conditions.pop();
             }
             continue;
         }
         if conditional > 0 {
             if command.eq_ignore_ascii_case("PackedFile") && args.len() == 1 {
                 blocked_patterns.push(args[0].to_string());
+                for &active in &active_conditions {
+                    conditions[active].patterns.push(args[0].to_string());
+                    if !inert_inventory_pattern(args[0]) { conditions[active].pure_file_block=false; }
+                }
+            } else {
+                // Priority changes and every unknown/stateful directive keep
+                // the whole condition unqualified even without current files.
+                for &active in &active_conditions { conditions[active].pure_file_block=false; }
             }
             continue;
         }
@@ -259,6 +468,7 @@ fn parse_rules(
                         path: observation.path.clone(),
                         line: Some(index + 1),
                         detail: "Invalid numeric Priority".into(),
+                        qualified_inert: false, matched_paths: Vec::new(),
                     });
                 }
             }
@@ -266,12 +476,9 @@ fn parse_rules(
         }
         if command.eq_ignore_ascii_case("PackedFile") && args.len() == 1 {
             let pattern = args[0];
-            if pattern.chars().any(|c| matches!(c, '\\' | '/' | ':'))
-                || pattern.contains("..")
-                || !pattern.is_ascii()
-            {
+            if !local_pattern(pattern) {
                 valid = false;
-                issues.push(ScopeIssue { path:observation.path.clone(),line:Some(index+1),detail:"Only local ASCII filename PackedFile rules are qualified in installed-game scope".into() });
+                issues.push(ScopeIssue { path:observation.path.clone(),line:Some(index+1),detail:"Only local ASCII filename PackedFile rules are qualified in installed-game scope".into(),qualified_inert:false,matched_paths:Vec::new() });
                 continue;
             }
             if let Some(priority) = priority {
@@ -288,6 +495,7 @@ fn parse_rules(
                     path: observation.path.clone(),
                     line: Some(index + 1),
                     detail: "PackedFile has no explicit numeric Priority".into(),
+                    qualified_inert: false, matched_paths: Vec::new(),
                 });
             }
             continue;
@@ -297,19 +505,23 @@ fn parse_rules(
             path: observation.path.clone(),
             line: Some(index + 1),
             detail: format!("Unqualified directive: {command}"),
+            qualified_inert: false, matched_paths: Vec::new(),
         });
     }
     if conditional != 0 {
+        for &active in &active_conditions { conditions[active].pure_file_block=false; }
         valid = false;
         issues.push(ScopeIssue {
             path: observation.path.clone(),
             line: None,
             detail: "Unterminated conditional config block".into(),
+            qualified_inert: false, matched_paths: Vec::new(),
         });
     }
     CompiledRules {
         rules: if valid { rules } else { Vec::new() },
         blocked_patterns,
+        conditions,
     }
 }
 impl GameInstallScope {
@@ -320,8 +532,10 @@ impl GameInstallScope {
                 "Game install root must be absolute".into(),
             ));
         }
-        plain(root)?;
+        let mut paths = PlainPaths::default();
+        paths.check(root)?;
         let root = fs::canonicalize(root).map_err(|e| ScopeError::Io(e.to_string()))?;
+        paths.scope_root = Some(root.clone());
         let mut result = Self {
             root: root.clone(),
             observed_game_version: None,
@@ -332,7 +546,7 @@ impl GameInstallScope {
         };
         let version = root.join("Game").join("Bin").join("Default.ini");
         if version.is_file() {
-            let (text, observation) = read_config(&version)?;
+            let (text, observation) = read_config(&version, &mut paths)?;
             let mut in_version = false;
             for line in text.lines() {
                 let line = line.trim();
@@ -390,20 +604,30 @@ impl GameInstallScope {
         }
         configs.sort();
         let mut packages: BTreeMap<PathBuf, PackagePriority> = BTreeMap::new();
+        let mut inventories: BTreeMap<PathBuf, Vec<(PathBuf, String, bool)>> = BTreeMap::new();
         for config in configs {
-            let (text, observation) = read_config(&config)?;
+            let (text, observation) = read_config(&config, &mut paths)?;
             let compiled = parse_rules(&text, &observation, &mut result.issues);
             let rules = compiled.rules;
             let directory = config.parent().unwrap();
-            for entry in fs::read_dir(directory).map_err(|e| ScopeError::Io(e.to_string()))? {
-                let entry = entry.map_err(|e| ScopeError::Io(e.to_string()))?;
-                let ty = entry
-                    .file_type()
-                    .map_err(|e| ScopeError::Io(e.to_string()))?;
-                if !ty.is_file() {
-                    continue;
+            paths.check(directory)?;
+            if !inventories.contains_key(directory) {
+                let mut files = Vec::new();
+                for entry in fs::read_dir(directory).map_err(|e| ScopeError::Io(e.to_string()))? {
+                    let entry = entry.map_err(|e| ScopeError::Io(e.to_string()))?;
+                    let is_file=entry.file_type().map_err(|e| ScopeError::Io(e.to_string()))?.is_file();
+                    files.push((entry.path(), entry.file_name().to_string_lossy().to_string(), is_file));
                 }
-                let name = entry.file_name().to_string_lossy().to_string();
+                inventories.insert(directory.to_path_buf(), files);
+            }
+            for condition in &compiled.conditions {
+                let issue=&mut result.issues[condition.issue_index];
+                issue.matched_paths=inventories[directory].iter().filter(|(_,name,_)|condition.patterns.iter().any(|p|glob(p,name))).map(|(path,_,_)|path.clone()).collect();
+                issue.matched_paths.sort();
+                issue.qualified_inert=condition.pure_file_block&&issue.matched_paths.is_empty();
+            }
+            for (entry_path, name, is_file) in &inventories[directory] {
+                if !*is_file { continue; }
                 if compiled.blocked_patterns.iter().any(|p| glob(p, &name)) {
                     continue;
                 }
@@ -415,9 +639,9 @@ impl GameInstallScope {
                 if matching.is_empty() {
                     continue;
                 }
-                plain(&entry.path())?;
+                paths.check(entry_path)?;
                 let path =
-                    fs::canonicalize(entry.path()).map_err(|e| ScopeError::Io(e.to_string()))?;
+                    fs::canonicalize(entry_path).map_err(|e| ScopeError::Io(e.to_string()))?;
                 if !path.starts_with(&root) {
                     return Err(ScopeError::Invalid(
                         "Configured package escapes install scope".into(),
@@ -439,6 +663,7 @@ impl GameInstallScope {
             result.configs.push(observation);
         }
         result.packages = packages.into_values().collect();
+        paths.finish()?;
         Ok(result)
     }
     pub fn package_paths(&self) -> Vec<PathBuf> {
@@ -460,7 +685,7 @@ impl GameInstallScope {
                 .all(|(a, b)| a.path == b.path && a.priority == b.priority);
         let same_version = self.version_observation.as_ref().map(|v| &v.sha256)
             == current.version_observation.as_ref().map(|v| &v.sha256);
-        if !same_configs || !same_packages || !same_version {
+        if !same_configs || !same_packages || !same_version || self.issues != current.issues {
             return Err(ScopeError::Changed(
                 "Install configuration, game version or configured package inventory changed"
                     .into(),
@@ -505,24 +730,30 @@ impl GameInstallScope {
                 unindexed_paths: unindexed,
                 unscoped_catalog_paths: unscoped,
                 active_pack_entitlements_verified: false,
-                unqualified_config_directives: self.issues.len(),
+                unqualified_config_directives: self.issues.iter().filter(|issue|!issue.qualified_inert).count(),
             },
         })
     }
 }
-impl ScopePolicy<'_> {
-    pub fn resolve_key(&self, key: ResourceKey) -> EffectiveResolution {
-        let candidates = self
-            .catalog
+/// Owned policy for one externally fenced immutable source epoch. This does
+/// not itself claim that files/configs stayed unchanged after qualification.
+#[derive(Clone,Debug)]
+pub struct FrozenScopePolicy {
+    priorities:Vec<Option<PackagePriority>>,
+    pub coverage:ScopeCoverage,
+}
+impl FrozenScopePolicy {
+    pub fn resolve_key(&self,catalog:&Catalog,key:ResourceKey)->EffectiveResolution {
+        resolve_policy_key(catalog,key,|index|self.priorities.get(index).and_then(Option::as_ref),self.coverage.configured_scope_complete())
+    }
+}
+fn resolve_policy_key<'a>(catalog:&Catalog,key:ResourceKey,priority:impl Fn(usize)->Option<&'a PackagePriority>,complete:bool)->EffectiveResolution {
+        let candidates = catalog
             .providers(key)
             .iter()
             .map(|&provider| {
-                let entry = self.catalog.provider(provider);
-                let p = self
-                    .priorities
-                    .get(provider.package_index)
-                    .copied()
-                    .flatten();
+                let entry = catalog.provider(provider);
+                let p = priority(provider.package_index);
                 RankedProvider {
                     provider,
                     priority: p.map(|p| p.priority),
@@ -532,14 +763,13 @@ impl ScopePolicy<'_> {
                 }
             })
             .collect::<Vec<_>>();
+        let invalid=candidates.iter().any(|c|catalog.provider(c.provider).map(|(_,e)|e.key!=key).unwrap_or(true));
+        resolve_ranked_candidates(key,candidates,invalid,complete)
+}
+fn resolve_ranked_candidates(key:ResourceKey,candidates:Vec<RankedProvider>,invalid:bool,complete:bool)->EffectiveResolution {
         let (state, selected) = if candidates.is_empty() {
             (EffectiveState::Missing, None)
-        } else if candidates.iter().any(|c| {
-            self.catalog
-                .provider(c.provider)
-                .map(|(_, e)| e.key != key)
-                .unwrap_or(true)
-        }) {
+        } else if invalid {
             (EffectiveState::InvalidProvider, None)
         } else if candidates.iter().any(|c| c.priority.is_none()) {
             (EffectiveState::UnconfiguredProvider, None)
@@ -570,8 +800,38 @@ impl ScopePolicy<'_> {
             state,
             selected,
             candidates,
-            configured_scope_complete: self.coverage.configured_scope_complete(),
+            configured_scope_complete: complete,
         }
+ }
+impl ScopePolicy<'_> {
+    /// Resolve only metadata authenticated by the exact owning catalog's
+    /// complete raw-index namespace projection. This does not establish fresh
+    /// source files/configs; the caller retains its final complete scope guard.
+    pub fn resolve_namespace(&self,key:ResourceKey,namespace:&external_cas_assets::scan::AuthenticatedLocatorNamespace<'_>)->Result<EffectiveResolution,ScopeError>{
+        if !namespace.catalog_matches(self.catalog)||key.type_id!=namespace.type_id()||namespace.group().is_some_and(|group|key.group_id!=group){return Err(ScopeError::Invalid("Locator namespace belongs to another catalog or key namespace".into()))}
+        let candidates=namespace.for_key(key).map(|row|{
+            let priority=self.priorities.get(row.provider.package_index).copied().flatten();
+            RankedProvider{provider:row.provider,priority:priority.map(|p|p.priority),package_path:self.catalog.packages.get(row.provider.package_index).map(|package|package.path.clone()),evidence:priority.map(|p|p.rules.clone()).unwrap_or_default(),deleted:row.entry.deleted()}
+        }).collect::<Vec<_>>();
+        let invalid=candidates.iter().any(|candidate|namespace.entry(candidate.provider).is_none_or(|entry|entry.key!=key)||candidate.package_path.is_none());
+        Ok(resolve_ranked_candidates(key,candidates,invalid,self.coverage.configured_scope_complete()))
+    }
+    /// Prevent a borrowed policy from being applied to a different index map.
+    pub fn catalog_matches(&self,catalog:&Catalog)->bool {std::ptr::eq(self.catalog,catalog)}
+    /// Reobserve the original configured inventory and this exact catalogue
+    /// generation. Snapshot identity alone never establishes fresh sources.
+    pub fn revalidate_scope(&self,cancel:&std::sync::atomic::AtomicBool)->Result<(),ScopeError> {
+        use std::sync::atomic::Ordering;
+        if cancel.load(Ordering::Relaxed){return Err(ScopeError::Invalid("Scope validation cancelled".into()));}
+        self.scope.revalidate()?;
+        self.catalog.validate_cached_sources(cancel).map_err(|error|ScopeError::Changed(error.to_string()))?;
+        if cancel.load(Ordering::Relaxed){return Err(ScopeError::Invalid("Scope validation cancelled".into()));}Ok(())
+    }
+    pub fn resolve_key(&self, key: ResourceKey) -> EffectiveResolution {
+        resolve_policy_key(self.catalog,key,|index|self.priorities.get(index).copied().flatten(),self.coverage.configured_scope_complete())
+    }
+    pub fn freeze(&self)->FrozenScopePolicy {
+        FrozenScopePolicy { priorities:self.priorities.iter().map(|p|p.cloned()).collect(), coverage:self.coverage.clone() }
     }
     pub fn provider_choices(&self) -> PolicyChoices {
         self.provider_choices_for_keys(

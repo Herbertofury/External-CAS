@@ -4,7 +4,7 @@
 use crate::{
     CompactedFontHeader, GfxMovie, SubImage,
     font::{CompactedFont, GlyphOutline, KerningPair},
-    installed::{InstalledAtlas, SourcePin, load_atlas},
+    installed::{InstalledAtlas, PinnedAtlasProvider, SourcePin, load_atlas_with_supplements},
     symbol_raster::AtlasPresentation,
 };
 use external_cas_assets::PackageIndex;
@@ -49,6 +49,27 @@ pub fn load(
     presentation: AtlasPresentation,
     cancel: &AtomicBool,
 ) -> Result<RuntimeAssets, String> {
+    load_with_movie_provider(index, None, movie, presentation, cancel)
+}
+
+pub fn load_with_movie_provider(
+    index: &PackageIndex,
+    movie_provider: Option<&PackageIndex>,
+    movie: &GfxMovie<'_>,
+    presentation: AtlasPresentation,
+    cancel: &AtomicBool,
+) -> Result<RuntimeAssets, String> {
+    load_with_supplements(index, movie_provider, &[], movie, presentation, cancel)
+}
+
+pub fn load_with_supplements(
+    index: &PackageIndex,
+    movie_provider: Option<&PackageIndex>,
+    supplements: &[PinnedAtlasProvider<'_>],
+    movie: &GfxMovie<'_>,
+    presentation: AtlasPresentation,
+    cancel: &AtomicBool,
+) -> Result<RuntimeAssets, String> {
     let check = || {
         if cancel.load(Ordering::Relaxed) {
             Err("source UI asset load cancelled".to_string())
@@ -63,7 +84,7 @@ pub fn load(
         if atlases.contains_key(&image.id) {
             return Err("duplicate source external image ID".into());
         }
-        let atlas = load_atlas(index, image).map_err(|e| {
+        let atlas = load_atlas_with_supplements(index, movie_provider, supplements, image, cancel).map_err(|e| {
             format!(
                 "source atlas {:?} ({:?}): {e}",
                 image.file_name, image.target_size

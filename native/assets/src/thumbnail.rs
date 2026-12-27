@@ -280,7 +280,9 @@ impl Catalog {
     /// O(number of matching full keys/providers) after discovery. The fallback
     /// exists only for manually assembled catalogs whose indexes are not ready.
     pub fn thumbnail_candidates(&self, instance: u64) -> Vec<ThumbnailCandidate> {
-        let mut keys = if self.instance_indexes_ready {
+        let mut keys = if self.has_persisted_lookup() {
+            self.keys_matching(THUMBNAIL, None, Some(instance))
+        } else if self.instance_indexes_ready {
             self.thumbnail_instances
                 .get(&instance)
                 .cloned()

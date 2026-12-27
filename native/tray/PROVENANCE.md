@@ -32,6 +32,39 @@ Schema facts were checked against CmarNYC-Tools/TS4SimRipper revision
   EA.Sims4.IdList field 1 repeats fixed64. Both packed and unpacked wire
   encodings are handled without changing their original encoding.
 
+The native outfit row editor also uses the pinned
+[LlamaLogic outfit schema](https://github.com/Llama-Logic/LlamaLogic/blob/3afbfd89fca82b97c65ce47dd168f99d6c5ddeaa/LlamaLogic.Protobuf/Protos/Outfits.proto).
+OutfitData object IDs are field 14, whose ObjectIdsList field 1 repeats
+uint64. A row edit keeps the CASP, body type, color shift, object ID and
+layer ID aligned across fields 5, 7, 12, 14 and 15. It preserves the original
+order and encoding of unedited values, alongside opaque fields in each wrapper.
+Insertion requires an explicit value for every active lane. An entirely empty
+outfit can start a new lane without filling any other row. The writer retains
+custom tattoo texture and creator records stored independently on the Sim or
+its occult form. This preserves references that may be shared across outfits.
+The [pinned SimRipper BodyType enum](https://github.com/CmarNYC-Tools/TS4SimRipper/blob/862a32949e5156b371e2d2f83de4e37e0bb1afcc/src/Enums.cs)
+identifies the arm, leg and torso tattoo slots used in qualification.
+
+`ProjectDraft::apply_outfit_part_edits` verifies the Sim revision and exact
+base or occult outfit identity and revision. Edits in each batch use the
+intermediate outfit order and validate the expected full row before replacement
+or removal. Multiple outfits and Sims enter history as one reversible operation.
+Stable 64-bit row and outfit identifiers use hexadecimal JSON strings.
+`ProjectDraft::replace_verified_native_sims` accepts revised appearance messages
+from local Rust callers. It validates modeled appearance fields and lane
+alignment, preserves the original Sim identity, occult inventory, unrelated
+gameplay data and unrecognized fields, and commits all validated messages
+together. Typed sculpt handlers can also revise existing CASP, color and layer
+values without altering outfit row or list structure.
+
+Synthetic qualification compares complete Tray household bytes after mixed
+packed and unpacked tattoo edits, including the native image suffix. Private
+offline qualification runs `qualify_native_tattoo_transaction` against the
+copy named by `EXTERNAL_CAS_TATTOO_SAVE` and the isolated directory named by
+`EXTERNAL_CAS_TATTOO_OUTPUT`. An independent reader checks the complete edited
+SaveGameData, all five parallel lanes and every unrelated compressed resource.
+This covers native save files with real tattoos in base and occult forms.
+
 Recovered local research `tray-validation-lab/HOUSEHOLD-ROUNDTRIP.md`
 records agreement between these FamilyData definitions and independently
 inspected installed descriptors. `S4TI-IMAGE-SECTION.md` records the version-2

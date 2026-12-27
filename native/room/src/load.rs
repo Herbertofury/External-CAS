@@ -58,6 +58,169 @@ impl RoomRequest {
         }
     }
 }
+/// Explicit BASE-only roles over an already authenticated immutable source
+/// generation. Omitted DLC/Mods are not promoted to room providers. Results are
+/// read-only preparation, not a display/edit authorization: the owner must run
+/// its complete original generation/config/world guard once after all room,
+/// tuning and mesh work, as the desktop room worker does before Ready.
+pub struct BaseRoomCatalogs<'a> {
+    scope: &'a GameInstallScope,
+    client: Catalog,
+    simulation: Catalog,
+}
+impl<'a> BaseRoomCatalogs<'a> {
+    fn check_request(&self, request: &RoomRequest) -> Result<()> {
+        if request.mods.is_some()
+            || std::fs::canonicalize(&request.game_root).map_err(|error| error.to_string())?
+                != self.scope.root
+        {
+            return Err("Room BASE source role does not match this request".into());
+        }
+        for (directory, catalog) in [
+            ("Data/Client", &self.client),
+            ("Data/Simulation", &self.simulation),
+        ] {
+            let directory = std::fs::canonicalize(self.scope.root.join(directory))
+                .map_err(|error| error.to_string())?;
+            let mut expected = self
+                .scope
+                .packages
+                .iter()
+                .filter(|package| package.path.parent() == Some(directory.as_path()))
+                .map(|package| package.path.clone())
+                .collect::<BTreeSet<_>>();
+            for choice in request.provider_choices.values() {
+                expected.insert(
+                    std::fs::canonicalize(&choice.path).map_err(|error| error.to_string())?,
+                );
+            }
+            if catalog
+                .packages
+                .iter()
+                .map(|package| package.path.clone())
+                .collect::<BTreeSet<_>>()
+                != expected
+            {
+                return Err(
+                    "Room request source mask differs from the authenticated BASE role".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+    pub fn from_source(
+        request: &RoomRequest,
+        scope: &'a GameInstallScope,
+        catalog: &Catalog,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Self>> {
+        check(cancel)?;
+        if request.mods.is_some() {
+            return Ok(None);
+        }
+        let root = std::fs::canonicalize(&request.game_root).map_err(|error| error.to_string())?;
+        if root != scope.root {
+            return Err("Room source context belongs to another installation".into());
+        }
+        let paths = |directory: &str| -> Result<Vec<PathBuf>> {
+            let directory =
+                std::fs::canonicalize(root.join(directory)).map_err(|error| error.to_string())?;
+            let mut paths = scope
+                .packages
+                .iter()
+                .filter(|package| package.path.parent() == Some(directory.as_path()))
+                .map(|package| package.path.clone())
+                .collect::<Vec<_>>();
+            paths.extend(
+                request
+                    .provider_choices
+                    .values()
+                    .map(|choice| choice.path.clone()),
+            );
+            // The existing eager scanner pops explicit file roots from a
+            // stack. Preserve that exact package/candidate order in the view.
+            paths
+                .into_iter()
+                .map(|path| std::fs::canonicalize(path).map_err(|error| error.to_string()))
+                .collect::<Result<BTreeSet<_>>>()
+                .map(|paths| paths.into_iter().rev().collect())
+        };
+        let client = paths("Data/Client")?;
+        let simulation = paths("Data/Simulation")?;
+        if client.is_empty() || simulation.is_empty() {
+            return Err("Room base source context is incomplete".into());
+        }
+        let Some(client) = catalog
+            .restricted_to_paths(&client, cancel)
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        let Some(simulation) = catalog
+            .restricted_to_paths(&simulation, cancel)
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            scope,
+            client,
+            simulation,
+        }))
+    }
+    pub fn load_scene(
+        &self,
+        request: &RoomRequest,
+        cancel: &AtomicBool,
+        progress: impl FnMut(RoomProgress),
+    ) -> Result<RoomScene> {
+        self.check_request(request)?;
+        let result = load_prepared(
+            request,
+            self.scope,
+            &self.client,
+            None,
+            cancel,
+            progress,
+            false,
+        );
+        self.validate_lookup_identity(cancel)?;
+        result
+    }
+    pub fn load_tuning(
+        &self,
+        request: &RoomRequest,
+        cancel: &AtomicBool,
+        progress: impl FnMut(RoomProgress),
+    ) -> Result<CasTuningScene> {
+        self.check_request(request)?;
+        let result = load_cas_tuning_prepared(
+            request,
+            self.scope,
+            &self.simulation,
+            None,
+            cancel,
+            progress,
+            false,
+        );
+        self.validate_lookup_identity(cancel)?;
+        result
+    }
+    /// Logical lookup/descriptor health only. This does not replace the
+    /// caller's final current source/config/world validation before display.
+    pub fn validate_lookup_identity(&self, cancel: &AtomicBool) -> Result<()> {
+        for catalog in [&self.client, &self.simulation] {
+            if catalog
+                .authenticated_source_identity_cancellable(cancel)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err("Room reusable lookup lost its authenticated source identity".into());
+            }
+        }
+        Ok(())
+    }
+}
 #[derive(Debug, Clone, Serialize)]
 pub struct RoomSourcePin {
     pub provider_path: PathBuf,
@@ -140,6 +303,66 @@ pub struct RoomScene {
     pub game_version: Option<String>,
     pub config_pins: Vec<(PathBuf, String)>,
     pub unsupported_meshes: Vec<UnsupportedRoomMesh>,
+}
+
+/// Explicit host origin for rendering one installed room. Native Sim actor
+/// placement requires independent runtime evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct RoomRenderOrigin {
+    pub object_index: usize,
+    pub object_id: Option<u64>,
+    pub definition_instance: Option<u64>,
+    pub position: [f32; 3],
+}
+
+impl RoomScene {
+    /// Use the first source object that actually supplies a room mesh. Opaque
+    /// entries or model-free world objects may precede the room geometry.
+    pub fn render_origin(&self) -> Result<RoomRenderOrigin> {
+        render_origin(&self.world_objects, self.meshes.iter().map(|mesh| mesh.object_index))
+    }
+}
+
+fn render_origin(objects: &[WorldObject], rendered: impl Iterator<Item = usize>) -> Result<RoomRenderOrigin> {
+    let object_index = rendered.min().ok_or("No rendered room object can establish an explicit room origin")?;
+    let object = objects.get(object_index).ok_or("Rendered room object index is stale")?;
+    let position = object.position().filter(|p| p.iter().all(|v| v.is_finite()))
+        .ok_or("Rendered room object has no finite source position")?;
+    Ok(RoomRenderOrigin {
+        object_index,
+        object_id: object.object_id,
+        definition_instance: object.definition_instance,
+        position,
+    })
+}
+
+#[cfg(test)]
+mod room_origin_tests {
+    use super::*;
+
+    #[test]
+    fn camera_and_geometry_origin_cannot_come_from_an_unrendered_object() {
+        let object = |id, position: [f32; 3]| WorldObject {
+            object_id: Some(id),
+            definition_instance: Some(id + 100),
+            model_key: None,
+            position_bits: Some(position.map(f32::to_bits)),
+            rotation_bits: None,
+            scale_bits: None,
+            opaque_fields: vec![],
+        };
+        let objects = [
+            object(1, [-10., 8., 50.]),
+            object(2, [2., 3., 4.]),
+            object(3, [7., 8., 9.]),
+        ];
+        assert_eq!(render_origin(&objects, [2, 1, 1].into_iter()).unwrap(), RoomRenderOrigin {
+            object_index: 1, object_id: Some(2), definition_instance: Some(102), position: [2., 3., 4.],
+        });
+        assert!(render_origin(&objects, std::iter::empty()).is_err());
+        assert!(render_origin(&objects, [4].into_iter()).is_err());
+        assert!(render_origin(&[object(1, [f32::NAN, 0., 0.])], [0].into_iter()).is_err());
+    }
 }
 #[derive(Debug, Clone)]
 pub struct RoomProgress {
@@ -234,12 +457,35 @@ pub fn load_cas_tuning(
     if !catalog.issues.is_empty() {
         return Err("configured CAS tuning source index failed".into());
     }
+    load_cas_tuning_prepared(
+        request,
+        &scope,
+        &catalog,
+        mods.as_ref(),
+        cancel,
+        progress,
+        true,
+    )
+}
+fn load_cas_tuning_prepared(
+    request: &RoomRequest,
+    scope: &GameInstallScope,
+    catalog: &Catalog,
+    mods: Option<&RoomModsDiscovery>,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(RoomProgress),
+    validate_generation: bool,
+) -> Result<CasTuningScene> {
+    check(cancel)?;
+    if !catalog.issues.is_empty() {
+        return Err("configured CAS tuning source index failed".into());
+    }
     let policy = scope.prepare(&catalog).map_err(|e| e.to_string())?;
     let mut resolver = Resolver {
         catalog: &catalog,
         policy: &policy,
         request,
-        mods: mods.as_ref(),
+        mods,
         cancel,
         cache: BTreeMap::new(),
         decisions: Vec::new(),
@@ -270,12 +516,7 @@ pub fn load_cas_tuning(
         );
         out.issues.extend(mods.issues.clone());
     }
-    let keys: Vec<_> = catalog
-        .by_key
-        .keys()
-        .filter(|k| k.type_id == 0x62e94d38)
-        .copied()
-        .collect();
+    let keys = catalog.keys_matching(0x62e94d38, None, None);
     let mut logical: BTreeMap<
         (String, u64),
         Vec<(
@@ -319,24 +560,20 @@ pub fn load_cas_tuning(
     }
     let mut instances: BTreeSet<_> = logical.keys().map(|(_, instance)| *instance).collect();
     instances.extend(
-        catalog
-            .by_key
-            .keys()
-            .filter(|k| {
-                k.type_id == 0x545ac67a
-                    && matches!(k.group_id, 0x005adec7 | 0x000a3610 | 0x004b5265)
-            })
-            .map(|k| k.instance_id),
+        [0x005adec7, 0x000a3610, 0x004b5265]
+            .into_iter()
+            .flat_map(|group| catalog.keys_matching(0x545ac67a, Some(group), None))
+            .map(|key| key.instance_id),
     );
-    let standalone: Vec<_> = catalog
-        .by_key
-        .keys()
-        .filter(|k| {
-            matches!(k.type_id, 0x255adee2 | 0x800a3690 | 0xe24b5287)
-                || (k.type_id == 0x03b33ddf && instances.contains(&k.instance_id))
-        })
-        .copied()
-        .collect();
+    let mut standalone = [0x255adee2, 0x800a3690, 0xe24b5287]
+        .into_iter()
+        .flat_map(|typ| catalog.keys_matching(typ, None, None))
+        .collect::<Vec<_>>();
+    for instance in &instances {
+        standalone.extend(catalog.keys_matching(0x03b33ddf, None, Some(*instance)));
+    }
+    standalone.sort();
+    standalone.dedup();
     for (i, key) in standalone.iter().enumerate() {
         check(cancel)?;
         progress(RoomProgress {
@@ -485,7 +722,7 @@ pub fn load_cas_tuning(
         .collect();
     for (key, kind, instance) in partners {
         check(cancel)?;
-        if !catalog.by_key.contains_key(&key) {
+        if catalog.providers(key).is_empty() {
             out.issues.push(RoomIssue {
                 stage: "tuning-simdata".into(),
                 detail: format!(
@@ -533,6 +770,11 @@ pub fn load_cas_tuning(
             .map_err(|e| e.to_string())?;
     }
     out.provider_decisions = resolver.decisions;
+    if validate_generation {
+        catalog
+            .validate_cached_sources(cancel)
+            .map_err(|error| error.to_string())?;
+    }
     progress(RoomProgress {
         stage: "tuning-ready",
         completed: out.cameras.len() + out.lighting.len(),
@@ -708,13 +950,7 @@ impl Resolver<'_> {
             }
             return Ok(*key);
         }
-        let keys: Vec<_> = self
-            .catalog
-            .by_key
-            .keys()
-            .filter(|key| key.type_id == 0xc0db5ae7 && key.instance_id == instance)
-            .copied()
-            .collect();
+        let keys = self.catalog.keys_matching(0xc0db5ae7, None, Some(instance));
         if keys.len() != 1 {
             return Err(format!(
                 "world definition instance {instance:016X} maps to {} full keys; explicit group required",
@@ -788,6 +1024,134 @@ pub fn load(
                 .join("; ")
         ));
     }
+    load_prepared(
+        request,
+        &scope,
+        &catalog,
+        mods.as_ref(),
+        cancel,
+        progress,
+        true,
+    )
+}
+
+#[cfg(test)]
+mod base_context_tests {
+    use super::*;
+    fn package() -> Vec<u8> {
+        let mut raw = vec![0; 96];
+        raw[..4].copy_from_slice(b"DBPF");
+        raw[4..8].copy_from_slice(&2u32.to_le_bytes());
+        raw[8..12].copy_from_slice(&1u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&1u32.to_le_bytes());
+        raw.extend(b"own");
+        let at = raw.len() as u32;
+        let mut index = Vec::new();
+        for word in [0u32, 0xc0db5ae7, 0, 0, 7, 96, 0x8000_0003, 3] {
+            index.extend(word.to_le_bytes());
+        }
+        index.extend(0u16.to_le_bytes());
+        index.extend(1u16.to_le_bytes());
+        raw[44..48].copy_from_slice(&(index.len() as u32).to_le_bytes());
+        raw[64..68].copy_from_slice(&at.to_le_bytes());
+        raw.extend(index);
+        raw
+    }
+    #[test]
+    fn base_roles_do_not_promote_other_catalog_sources_or_reuse_a_different_request() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "external-cas-room-base-role-{}-{unique}",
+            std::process::id()
+        ));
+        let client = root.join("Data/Client");
+        let simulation = root.join("Data/Simulation");
+        std::fs::create_dir_all(&client).unwrap();
+        std::fs::create_dir_all(&simulation).unwrap();
+        for directory in [&client, &simulation] {
+            std::fs::write(
+                directory.join("Resource.cfg"),
+                "Priority 100\nPackedFile *.package\n",
+            )
+            .unwrap();
+            std::fs::write(directory.join("Base.package"), package()).unwrap();
+        }
+        let outside = root.join("Unscoped.package");
+        std::fs::write(&outside, package()).unwrap();
+        let scope = GameInstallScope::discover(&root).unwrap();
+        let cancel = AtomicBool::new(false);
+        let request = RoomRequest::installed_base(&root);
+        let full = Catalog::scan_roots(
+            &[client.clone(), simulation.clone(), outside.clone()],
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        assert!(
+            BaseRoomCatalogs::from_source(&request, &scope, &full, &cancel)
+                .unwrap()
+                .is_none(),
+            "eager source must remain the declared eager fallback"
+        );
+        let context = BaseRoomCatalogs {
+            scope: &scope,
+            client: Catalog::scan_roots(&[client.clone()], &cancel, |_| {}).unwrap(),
+            simulation: Catalog::scan_roots(&[simulation.clone()], &cancel, |_| {}).unwrap(),
+        };
+        context.check_request(&request).unwrap();
+        let mut changed = request.clone();
+        changed.provider_choices.insert(
+            ResourceKey::new(1, 2, 3),
+            RoomProviderChoice {
+                path: outside.clone(),
+                ordinal: None,
+            },
+        );
+        assert!(context.check_request(&changed).is_err());
+        changed = request.clone();
+        changed.mods = Some(RoomModsRequest::configured(root.join("Mods")));
+        assert!(context.check_request(&changed).is_err());
+        assert!(
+            BaseRoomCatalogs::from_source(&changed, &scope, &full, &cancel)
+                .unwrap()
+                .is_none()
+        );
+        let widened = BaseRoomCatalogs {
+            scope: &scope,
+            client: full,
+            simulation: Catalog::scan_roots(&[simulation], &cancel, |_| {}).unwrap(),
+        };
+        assert!(
+            widened.check_request(&request).is_err(),
+            "full-game/unscoped candidates cannot silently become BASE room candidates"
+        );
+        assert!(
+            BaseRoomCatalogs::from_source(
+                &request,
+                &scope,
+                &context.client,
+                &AtomicBool::new(true)
+            )
+            .is_err()
+        );
+    }
+}
+fn load_prepared(
+    request: &RoomRequest,
+    scope: &GameInstallScope,
+    catalog: &Catalog,
+    mods: Option<&RoomModsDiscovery>,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(RoomProgress),
+    validate_generation: bool,
+) -> Result<RoomScene> {
+    check(cancel)?;
+    if !catalog.issues.is_empty() {
+        return Err("configured room source indexes failed".into());
+    }
     let policy = scope.prepare(&catalog).map_err(|e| e.to_string())?;
     let world_index =
         PackageIndex::open_cancellable(&request.world_path, cancel).map_err(|e| e.to_string())?;
@@ -817,7 +1181,7 @@ pub fn load(
         catalog: &catalog,
         policy: &policy,
         request,
-        mods: mods.as_ref(),
+        mods,
         cancel,
         cache: BTreeMap::new(),
         decisions: Vec::new(),
@@ -976,98 +1340,11 @@ pub fn load(
                     });
                     continue;
                 }
-                let format = parse_vertex_format(
-                    &mesh_source.bytes,
-                    mesh_container.internal(record.vertex_format)?,
-                )?;
-                let mut geometry = extract_mesh_cancellable(
-                    &mesh_source.bytes,
-                    record,
-                    format,
-                    mesh_container.internal(record.vertex_buffer)?,
-                    mesh_container.internal(record.index_buffer)?,
-                    request.max_vertices.saturating_sub(total_vertices),
-                    request.max_triangles.saturating_sub(total_triangles),
-                    cancel,
-                )?;
-                let skin = record
-                    .skin_controller
-                    .filter(|r| *r != 0)
-                    .map(|reference| {
-                        mesh_container
-                            .internal(reference)
-                            .and_then(|chunk| parse_room_skin(&mesh_source.bytes, chunk))
-                    })
-                    .transpose()?;
-                if let Err(reason) = qualify_static_skinning(
-                    &mut geometry,
-                    record,
-                    skin.as_ref(),
-                    explicit_null_object_rig,
-                ) {
-                    if !request.diagnostic_source_bind_space {
-                        return Err(reason);
-                    }
-                    geometry.skinning_status = RoomSkinningStatus::DiagnosticSourceBindSpace {
-                        reason: reason.clone(),
-                    };
-                    scene.issues.push(RoomIssue {
-                        stage: "diagnostic-unqualified-bind-space".into(),
-                        detail: format!("mesh {:08X}: {reason}", record.name),
-                        required_for_parity: true,
-                    });
+                let mesh=reconstruct_room_mesh(request,&mesh_source,&mesh_container,object_index,model_key,record,explicit_null_object_rig,request.max_vertices.saturating_sub(total_vertices),request.max_triangles.saturating_sub(total_triangles),cancel)?;
+                if let RoomSkinningStatus::DiagnosticSourceBindSpace{reason}=&mesh.geometry.skinning_status {
+                    scene.issues.push(RoomIssue{stage:"diagnostic-unqualified-bind-space".into(),detail:format!("mesh {:08X}: {reason}",record.name),required_for_parity:true});
                 }
-                total_vertices += geometry.source_vertices.len();
-                total_triangles += geometry.indices.len() / 3;
-                let material_chunk = mesh_container.internal(record.material)?;
-                let material_set = if &material_chunk.tag == b"MTST" {
-                    Some(parse_material_set(&mesh_source.bytes, material_chunk)?)
-                } else {
-                    None
-                };
-                let selected_material_reference = if let Some(set) = &material_set {
-                    let matching: Vec<_> = set
-                        .entries
-                        .iter()
-                        .filter(|e| {
-                            e.state == request.material_state
-                                && e.variant.is_none_or(|v| v == request.material_variant)
-                        })
-                        .collect();
-                    if matching.len() != 1 {
-                        return Err(format!(
-                            "room material-set state {:08X}/variant {:08X} matches {} source entries",
-                            request.material_state,
-                            request.material_variant,
-                            matching.len()
-                        ));
-                    }
-                    matching[0].reference
-                } else {
-                    record.material
-                };
-                let material = parse_material(
-                    &mesh_source.bytes,
-                    mesh_container.internal(selected_material_reference)?,
-                )?;
-                let parameter_material = record
-                    .parameter_material
-                    .map(|reference| {
-                        parse_material(&mesh_source.bytes, mesh_container.internal(reference)?)
-                    })
-                    .transpose()?;
-                scene.meshes.push(RoomMesh {
-                    object_index,
-                    model_key,
-                    model_pin: mesh_source.pin.clone(),
-                    record: record.clone(),
-                    geometry,
-                    material,
-                    parameter_material,
-                    skin,
-                    material_set,
-                    selected_material_reference,
-                });
+                total_vertices+=mesh.geometry.source_vertices.len();total_triangles+=mesh.geometry.indices.len()/3;scene.meshes.push(mesh);
             }
             scene.models.push(RoomModel {
                 source,
@@ -1142,6 +1419,11 @@ pub fn load(
             .map_err(|e| e.to_string())?;
     }
     scene.provider_decisions = resolver.decisions;
+    if validate_generation {
+        catalog
+            .validate_cached_sources(cancel)
+            .map_err(|error| error.to_string())?;
+    }
     progress(RoomProgress {
         stage: "ready",
         completed: scene.meshes.len(),
@@ -1152,4 +1434,86 @@ pub fn load(
         ),
     });
     Ok(scene)
+}
+
+/// Rebuild an actual source mesh without filesystem/catalog lookups. This is
+/// shared by installed loading and authenticated private-room restoration.
+#[allow(clippy::too_many_arguments)]
+pub fn reconstruct_room_mesh(request:&RoomRequest,mesh_source:&RoomResource,mesh_container:&Rcol,object_index:usize,model_key:ResourceKey,record:&MeshRecord,explicit_null_object_rig:bool,max_vertices:usize,max_triangles:usize,cancel:&AtomicBool)->Result<RoomMesh>{
+                let format = parse_vertex_format(
+                    &mesh_source.bytes,
+                    mesh_container.internal(record.vertex_format)?,
+                )?;
+                let mut geometry = extract_mesh_cancellable(
+                    &mesh_source.bytes,
+                    record,
+                    format,
+                    mesh_container.internal(record.vertex_buffer)?,
+                    mesh_container.internal(record.index_buffer)?,
+                    max_vertices,
+                    max_triangles,
+                    cancel,
+                )?;
+                let skin = record
+                    .skin_controller
+                    .filter(|r| *r != 0)
+                    .map(|reference| {
+                        mesh_container
+                            .internal(reference)
+                            .and_then(|chunk| parse_room_skin(&mesh_source.bytes, chunk))
+                    })
+                    .transpose()?;
+                if let Err(reason) = qualify_static_skinning(
+                    &mut geometry,
+                    record,
+                    skin.as_ref(),
+                    explicit_null_object_rig,
+                ) {
+                    if !request.diagnostic_source_bind_space {
+                        return Err(reason);
+                    }
+                    geometry.skinning_status = RoomSkinningStatus::DiagnosticSourceBindSpace {
+                        reason: reason.clone(),
+                    };
+
+                }
+                let material_chunk = mesh_container.internal(record.material)?;
+                let material_set = if &material_chunk.tag == b"MTST" {
+                    Some(parse_material_set(&mesh_source.bytes, material_chunk)?)
+                } else {
+                    None
+                };
+                let selected_material_reference = if let Some(set) = &material_set {
+                    let matching: Vec<_> = set
+                        .entries
+                        .iter()
+                        .filter(|e| {
+                            e.state == request.material_state
+                                && e.variant.is_none_or(|v| v == request.material_variant)
+                        })
+                        .collect();
+                    if matching.len() != 1 {
+                        return Err(format!(
+                            "room material-set state {:08X}/variant {:08X} matches {} source entries",
+                            request.material_state,
+                            request.material_variant,
+                            matching.len()
+                        ));
+                    }
+                    matching[0].reference
+                } else {
+                    record.material
+                };
+                let material = parse_material(
+                    &mesh_source.bytes,
+                    mesh_container.internal(selected_material_reference)?,
+                )?;
+                let parameter_material = record
+                    .parameter_material
+                    .map(|reference| {
+                        parse_material(&mesh_source.bytes, mesh_container.internal(reference)?)
+                    })
+                    .transpose()?;
+
+    Ok(RoomMesh{object_index,model_key,model_pin:mesh_source.pin.clone(),record:record.clone(),geometry,material,parameter_material,skin,material_set,selected_material_reference})
 }

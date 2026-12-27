@@ -89,7 +89,7 @@ pub fn resolve_native_physique_texture_plan<'a>(plan:&CharacterPlan,catalog:&'a 
     // own required type. This uses selected-form identity, never live-current.
     let(form,occult)=match plan.scene.resolved_form{Some(FormSelection::Base)=>(&plan.native.base,1),Some(FormSelection::OccultIndex(i))=>{let form=plan.native.occult_forms.get(i).ok_or("Native selected form absent")?;(form,form.occult_type.ok_or("Native selected-form occult context absent")?)},_=>return Err("Native selected form unresolved".into())};
     let raw_weights=form.physique.as_ref().ok_or("Native selected-form physique absent")?;let weights=stored_weights(raw_weights)?;
-    let mut keys=catalog.by_key.keys().filter(|k|k.type_id==0x545ac67a&&k.group_id==0x004b5265).copied().collect::<Vec<_>>();keys.sort();if keys.len()>128{return Err("Native CASTuning source count exceeds128 budget".into())}
+    let mut keys=catalog.keys_matching(0x545ac67a,Some(0x004b5265),None);keys.sort();if keys.len()>128{return Err("Native CASTuning source count exceeds128 budget".into())}
     let choices=BTreeMap::new();let mut resolver=ResourceResolver::new(catalog,policy,&choices,ReadLimits{max_resource_bytes:16*1024*1024},64*1024*1024,cancel);let mut result=NativePhysiqueSourceResolution::default();let mut unknown=false;
     for key in keys{
         if cancel.load(Ordering::Relaxed){return Err("Native physique selection cancelled".into())}let source=resolver.get(key);result.source_pins.push(source.clone());

@@ -5,11 +5,61 @@ undo/redo, conflict reconciliation, Apply lifecycle and durable checkpoints.
 The Python code under `bridge/` is a narrow game compatibility boundary.
 Importing either component contacts nothing and starts no server.
 
-This is component implementation, not qualified Sims synchronization. No live
-or in-game CAS write contract is qualified, installed or enabled. Actual game
-selection/readback, full unknown/form preservation, live visual refresh and
-save/reload acceptance remain outstanding in a disposable game session. The
-active Apex session and all game/profile/save files remain untouched.
+Use the [opt-in bridge instructions](../../bridge/README.md) to pair with a
+Live household. `live::ProfileLiveClient` is the native SDK for the exact
+selection, selected snapshot and disposable tone trial. The `external-cas-live`
+binary calls that SDK and emits typed JSON. Pairing works independently of the
+editor's `LinkController`. An editor can use the confirmed snapshot as a partial
+observation and keep its linked drafts and other modes under that controller.
+Actual game readback, visible refresh, complete unknown/form preservation and
+save/reload acceptance require direct game qualification.
+
+## Follow an active Apex CAS session
+
+`external-cas-cas pair --profile PROFILE` opens a named observation exchange
+under the chosen Sims profile and prints the nonce. Start
+`external-cas-cas watch --profile PROFILE --session NONCE` to receive JSON
+events via Windows directory notifications. A one-shot `observe` returns the
+current event. The same native methods are available through
+`cas::ProfileCasClient`.
+
+On Windows the stream also waits for the bound publisher process to close.
+Its PID and process start time both have to match. The watcher clears a
+stale observation after a process exit or new pairing without querying CAS
+on a timer. The CLI keeps watching until the session ends unless given an
+explicit idle timeout.
+
+Apex publishes its existing validated native CAS acknowledgments and clears
+the target on peer or owner changes until a new receipt arrives. A confirmed
+Live return closes the exchange. At present, edits that produce no Apex
+receipt cannot update this exchange spontaneously. Use Apex's existing
+`cas ... status` workflow for a fresh read during an active session. Keep
+the native form layer distinct from the rendered form kind to preserve
+cases where both layers have the same occult type.
+
+The display contract covers exact IDs, scope and observed appearance. Complete
+equipped records retain packed 64-bit colors. A receipt can also carry digests
+of the native selected Sim record, current-panel modifiers and available
+preset state. Coverage indicates omitted lanes. A complete current model
+digest and spontaneous in-game edit notifications remain open.
+
+To prepare a color review, `bind` takes the exact CAS target and source
+revision of an independent Tray, save, or Live draft. `prepare-color` requires
+one exact equipped part and its observed packed preimage. A CAS session,
+owner, outfit or revision transition invalidates the review. `apply-color`
+validates the review and reports the write gate. The existing Apex slider
+and product commands lack an atomic packed-color compare, mutation and
+full-owner readback contract.
+
+For selected-Sim editing in Live mode, Apex's harness exposes
+`owner_live_target`, `owner_live_review_color`, `owner_live_review_part`,
+`owner_live_compare`, `owner_live_stash`, `owner_live_apply`,
+`owner_live_rollback`, and `owner_live_receipt`. This workflow uses Apex's
+authenticated Studio preview, apply and history only for the verified
+disposable Live profile. It checks an exact existing outfit row, reader
+revision, live owner, and retained preview before dispatch. A failed or
+unacknowledged write is preserved for inspection without reissuing it.
+Visual refresh and save/reload remain separate qualification steps.
 
 ## Controller integration
 
@@ -100,12 +150,14 @@ Transport failures require closing/reconciling the channel, not guessing a
 new sequence or resending an Apply. Socket helpers bind/check loopback only;
 all socket/codec work belongs on workers. No console/eval RPC exists.
 
-The Python adapter is game-thread-affine and uses actual installed API names.
-Its bounded dispatcher must be called explicitly by a game-thread scheduler;
-there are no automatic hooks, background SimInfo access or profile writes.
-It reports partial observations and refuses all writes/rollback. Identity is
-read from native persistence GUID/slot, zone world, household and Sim; if an
-identity field is unavailable, linking fails rather than fabricating one.
+The profile relay is a separate local transport that uses the same typed
+messages. Its Python adapter is game-thread-affine and uses installed API
+names. An explicitly scheduled game alarm calls the bounded dispatcher. The
+adapter binds the native persistence GUID/slot, zone world, household and Sim
+and rejects missing identity. The disposable scalar tone trial is a separate
+command family and cannot register generic write qualification. Its review
+binds the reconstructed postimage, session nonce, zone, selection sequence
+and scalar preimage. Retrying the accepted review returns its existing outcome.
 `save_sim` was found to traverse interactions/inventory/location, so it is not
 called as a supposedly harmless full-snapshot getter. Full snapshot semantics
 still require isolated game research.

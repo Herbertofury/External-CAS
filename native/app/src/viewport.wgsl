@@ -7,8 +7,14 @@ struct InstalledLighting {ambient:vec4<f32>,key_direction:array<vec4<f32>,2>,key
 @group(0) @binding(3) var<uniform> lighting:InstalledLighting;
 @group(1) @binding(0) var diffuse: texture_2d<f32>;
 @group(1) @binding(1) var material_sampler: sampler;
-struct ColorModifiers { hsv_opacity:vec4<f32> }
+struct ColorModifiers {
+    hsv_opacity: vec4<f32>,
+    normal_uv: vec4<f32>,
+    normal_scale_enabled: vec4<f32>,
+}
 @group(1) @binding(2) var<uniform> modifiers:ColorModifiers;
+@group(1) @binding(3) var encoded_normal: texture_2d<f32>;
+@group(1) @binding(4) var normal_sampler: sampler;
 fn srgb_from_linear(c:vec3<f32>)->vec3<f32>{return select(1.055*pow(max(c,vec3<f32>(0.0)),vec3<f32>(1.0/2.4))-0.055,c*12.92,c<=vec3<f32>(0.0031308));}
 fn linear_from_srgb(c:vec3<f32>)->vec3<f32>{return select(pow((c+0.055)/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));}
 fn shifted_color(encoded:vec3<f32>,shift:vec3<f32>)->vec3<f32>{
@@ -32,11 +38,13 @@ struct VertexInput {
     @location(2) uv: vec2<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    @location(5) tangent: vec3<f32>,
 }
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) tangent: vec3<f32>,
 }
 @vertex fn vs_main(input: VertexInput) -> VertexOutput {
     let weights = input.weights / dot(input.weights,vec4<f32>(1.0));
@@ -50,12 +58,13 @@ struct VertexOutput {
     let det = dot(a,cross(b,c));
     output.normal = cofactor * input.normal / select(-max(abs(det),0.00000001),max(abs(det),0.00000001),det >= 0.0);
     output.normal=(appearance.matrix*vec4<f32>(output.normal,0.0)).xyz;
+    output.tangent = (appearance.matrix * skin * vec4<f32>(input.tangent, 0.0)).xyz;
     output.uv = input.uv;
     return output;
 }
 @fragment fn fs_main(input: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var color = textureSample(diffuse, material_sampler, input.uv);
-    // This first native material implements opaque/cutout diffuse only.
+    // Opaque/cutout preview with optional source-authored normal detail.
     // Translucency, Sims shader families and layer compositing require qualification.
     if color.a < 0.5 { discard; }
     if modifiers.hsv_opacity.w<=0.0 {discard;}
@@ -63,6 +72,19 @@ struct VertexOutput {
         color=vec4<f32>(linear_from_srgb(shifted_color(srgb_from_linear(color.rgb),modifiers.hsv_opacity.xyz)),color.a);
     }
     var normal = input.normal / max(length(input.normal),0.00000001);
+    if modifiers.normal_scale_enabled.y > 0.0 && dot(input.tangent,input.tangent) > 0.00000001 {
+        let uv = input.uv * modifiers.normal_uv.zw - modifiers.normal_uv.xy;
+        let texel = textureSampleLevel(encoded_normal, normal_sampler, uv, 0.0);
+        let xy = texel.ab * bitcast<f32>(0x40008102u) + bitcast<f32>(0xbf850a14u);
+        let z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+        let scaled = xy * modifiers.normal_scale_enabled.x;
+        // The source SimSkin CAS vertex path emits -1 handedness.
+        let bitangent = -cross(normal, input.tangent);
+        let mapped = scaled.x * input.tangent - scaled.y * bitangent + z * normal;
+        if dot(mapped, mapped) > 0.00000001 {
+            normal = normalize(mapped);
+        }
+    }
     if !front { normal = -normal; }
     let key = max(dot(normal,normalize(vec3<f32>(-0.6,1.0,0.75))),0.0);
     let fill = max(dot(normal,normalize(vec3<f32>(0.9,0.5,0.2))),0.0);

@@ -4,8 +4,23 @@ A Rust-native Windows application for the complete Sims 4 Create-a-Sim
 experience outside the game. The app owns the room, rendering, editing, posing
 and animation; the game is a separate synchronization and verification boundary.
 
-**Active development. This is a source checkpoint, not a finished application
-or qualified release. No accepted installer is available yet.**
+**Development build.** Everyday use and full fidelity remain under test.
+The Windows launcher opens the native workspace after a release build.
+See [launch options](docs/LAUNCHER.md) and the [delivery checklist](docs/DELIVERY_CHECKLIST.md).
+
+## Editing and recovery
+
+Open **Open-External-CAS.cmd** to start in the offline Library. Open individual
+members or the whole household. Each draft has its own history, including
+staged changes. **Copy fields** can move a single part, tattoo hue, preset
+or body axis between compatible selections. **Quick Sync** compares both
+versions with their shared baseline. Resolve conflicting rows before applying.
+
+With a paired test installation, **Live** can show the game viewport and open
+the current Sim as an independent draft. Live wardrobe writes are limited to
+verified equipped replacements and supported color changes. The app checks
+the target before sending and verifies the result before offering Undo. Use
+the normal in-game save to keep an accepted change.
 
 The target is the actual installed CAS interface, assets, room, appearance and
 behavior, with responsive large-library editing. Game fonts and resources are

@@ -4,12 +4,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -182,6 +185,26 @@ impl SessionState {
     /// Structural validation only. Caller must revalidate referenced assets and
     /// project receipts before restoring them; paths are not opened by this crate.
     pub fn validate(&self) -> Result<()> {
+        check_extensions(
+            "session",
+            &self.extra,
+            &[
+                "roots",
+                "project_path",
+                "recovery_project_path",
+                "selection",
+                "rig",
+                "clip",
+                "tick",
+                "camera",
+                "ui_tab",
+            ],
+        )?;
+        check_extensions(
+            "camera",
+            &self.camera.extra,
+            &["yaw", "pitch", "distance", "target"],
+        )?;
         for path in self
             .roots
             .iter()
@@ -191,16 +214,37 @@ impl SessionState {
             absolute(path)?;
         }
         if let Some(value) = &self.selection {
+            check_extensions(
+                "selection",
+                &value.extra,
+                &[
+                    "key",
+                    "provider_path",
+                    "source_index_sha256",
+                    "payload_sha256",
+                ],
+            )?;
             key(&value.key)?;
             absolute(&value.provider_path)?;
             optional_hash(value.source_index_sha256.as_deref())?;
             optional_hash(value.payload_sha256.as_deref())?;
         }
         if let Some(value) = &self.rig {
+            check_extensions("rig", &value.extra, &["path", "sha256"])?;
             absolute(&value.path)?;
             digest(&value.sha256)?;
         }
         if let Some(value) = &self.clip {
+            check_extensions(
+                "clip",
+                &value.extra,
+                &[
+                    "key",
+                    "provider_path",
+                    "source_index_sha256",
+                    "payload_sha256",
+                ],
+            )?;
             key(&value.key)?;
             absolute(&value.provider_path)?;
             optional_hash(value.source_index_sha256.as_deref())?;
@@ -222,6 +266,20 @@ impl SessionState {
         }
         Ok(())
     }
+}
+// Flattened extensions serialize into the same object as the core fields.
+// Reject collisions even when serde would omit an absent optional core value.
+fn check_extensions(
+    object: &str,
+    extra: &BTreeMap<String, Value>,
+    reserved: &[&str],
+) -> Result<()> {
+    if let Some(field) = reserved.iter().find(|&&field| extra.contains_key(field)) {
+        return Err(invalid(format!(
+            "Session {object} extension conflicts with reserved field {field}"
+        )));
+    }
+    Ok(())
 }
 fn absolute(path: &Path) -> Result<()> {
     if !path.is_absolute() {
@@ -294,6 +352,10 @@ pub struct SnapshotReceipt {
 #[derive(Debug, Clone)]
 pub struct SessionStore {
     root: PathBuf,
+    // A validated marker authenticates one exact snapshot. Re-reading its
+    // small bytes lets save preflight skip parsing known payloads while still
+    // checking every new or changed marker for unsupported schemas.
+    known_markers: Arc<Mutex<BTreeSet<[u8; 32]>>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -327,7 +389,10 @@ impl SessionStore {
     pub fn at(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
         absolute(&root)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            known_markers: Default::default(),
+        })
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -357,11 +422,23 @@ impl SessionStore {
         let mut report = LoadReport::default();
         let mut newer_bad = false;
         for snapshot in candidates {
-            let inspect_payload = purpose == ScanPurpose::Restore || report.state.is_none();
+            // Save preflight can reuse a marker that this store instance has
+            // already authenticated. Restore always checks every snapshot.
+            if purpose == ScanPurpose::SavePreflight {
+                if let Some(marker) = self.known_current_marker(&snapshot) {
+                    if report.snapshot.is_none() {
+                        report.snapshot = Some(snapshot);
+                        report.snapshot_sha256 = Some(marker.snapshot_sha256);
+                        report.recovered_from_previous = newer_bad;
+                    }
+                    continue;
+                }
+            }
+            let inspect_payload = purpose == ScanPurpose::Restore || report.snapshot.is_none();
             let result = self.read_snapshot(&snapshot, inspect_payload);
             match result {
                 Ok(ReadSnapshot::Known(state, digest)) => {
-                    if report.state.is_none() {
+                    if report.snapshot.is_none() {
                         report.state = Some(state);
                         report.snapshot = Some(snapshot);
                         report.snapshot_sha256 = Some(digest);
@@ -383,7 +460,7 @@ impl SessionStore {
                             "Unsupported session schema {schema}; original snapshot preserved"
                         ),
                     });
-                    if report.state.is_none() {
+                    if report.snapshot.is_none() {
                         newer_bad = true;
                     }
                 }
@@ -393,7 +470,7 @@ impl SessionStore {
                         kind,
                         message,
                     });
-                    if report.state.is_none() {
+                    if report.snapshot.is_none() {
                         newer_bad = true;
                     }
                 }
@@ -484,12 +561,44 @@ impl SessionStore {
         marker_file.sync_all()?;
         drop(marker_file);
         let durability = sync_directory(&self.root)?;
+        self.remember_known_marker(&marker_bytes);
         Ok(SnapshotReceipt {
             path,
             marker_path,
             sha256: snapshot_sha256,
             durability,
         })
+    }
+    fn known_current_marker(&self, path: &Path) -> Option<CommitMarker> {
+        let Ok(bytes) = read_limited(&path.with_extension("complete"), MAX_MARKER_BYTES) else {
+            return None;
+        };
+        let Ok(marker) = serde_json::from_slice::<CommitMarker>(&bytes) else {
+            return None;
+        };
+        if marker.format != COMMIT_FORMAT
+            || marker.schema != SESSION_SCHEMA
+            || marker.file_name != path.file_name().unwrap_or_default().to_string_lossy()
+            || digest(&marker.snapshot_sha256).is_err()
+        {
+            return None;
+        }
+        let identity: [u8; 32] = Sha256::digest(bytes).into();
+        self.known_markers
+            .lock()
+            .ok()
+            .filter(|known| known.contains(&identity))
+            .map(|_| marker)
+    }
+    fn remember_known_marker(&self, bytes: &[u8]) {
+        if let Ok(mut known) = self.known_markers.lock() {
+            // This bounds per-store bookkeeping; eviction only causes a
+            // harmless full revalidation and never removes recovery files.
+            if known.len() >= 100_000 {
+                known.clear();
+            }
+            known.insert(Sha256::digest(bytes).into());
+        }
     }
     fn read_snapshot(
         &self,
@@ -551,6 +660,7 @@ impl SessionStore {
         state
             .validate()
             .map_err(|e| (IssueKind::Invalid, e.to_string()))?;
+        self.remember_known_marker(&marker_bytes);
         Ok(ReadSnapshot::Known(state, marker.snapshot_sha256))
     }
 }

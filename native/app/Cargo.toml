@@ -11,11 +11,14 @@ wgpu = "=30.0.1"
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
 sha2 = "=0.10.9"
+base64 = "=0.22.1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "dds"] }
 rfd = "=0.16.0"
 external-cas-assets = { path = "../assets" }
 external-cas-tray = { path = "../tray" }
+external-cas-link = { path = "../link" }
 external-cas-animation = { path = "../animation" }
 external-cas-scene = { path = "../scene" }
 external-cas-session = { path = "../session" }

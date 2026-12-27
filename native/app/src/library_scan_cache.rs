@@ -1,12 +1,20 @@
 //! Bounded cache publication for discovery. No game/source writes.
 use super::*;
 use external_cas_catalog_cache::{
-    CacheBatchLimits, CachePackageUpdate, LoadPackageTimings, StoreBatchTimings,
-    StorePackageTimings,
+    CacheBatchLimits, BoundCachePackageUpdate, LoadPackageTimings, StoreBatchTimings,
+    StorePackageTimings, serialized_part_metadata_len,
 };
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct CacheScanStats {
+    pub background_io_active: bool,
+    pub resource_catalog_hit: bool,
+    pub resource_catalog_load_timings_ms: std::collections::BTreeMap<&'static str,f64>,
+    pub resource_catalog_hydrated_packages: usize,
+    pub zero_casp_packages_skipped: usize,
+    pub pose_discovery_ms: f64,
+    pub final_source_validation_ms: f64,
+    pub locator_publication_deferred: bool,
     pub page_cache_target_kib: Option<u32>,
     pub index_discovery_ms: f64,
     pub cache_load_ms: f64,
@@ -36,6 +44,7 @@ pub struct CacheScanStats {
 struct Pending {
     package_index: usize,
     metadata: CachedPackage,
+    epoch: external_cas_catalog_cache::MetadataSourceEpoch,
 }
 pub(super) struct Publisher {
     pending: Vec<Pending>,
@@ -69,6 +78,7 @@ impl Publisher {
         catalog: &Catalog,
         package_index: usize,
         metadata: &CachedPackage,
+        epoch: &external_cas_catalog_cache::MetadataSourceEpoch,
         cancel: &AtomicBool,
         generation: u64,
         tx: &Sender<Event>,
@@ -84,15 +94,15 @@ impl Publisher {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Discovery cancelled".into());
             }
-            let json = match serde_json::to_vec(&row.casp) {
-                Ok(json) => json,
+            let size = match serialized_part_metadata_len(&row.casp) {
+                Ok(size) => size,
                 Err(error) => {
                     self.stats.publication_failures += 1;
                     issues.push(format!("Cache metadata encoding failed: {error}"));
                     return Ok(());
                 }
             };
-            bytes = bytes.saturating_add(json.len());
+            bytes = bytes.saturating_add(size);
         }
         bytes = metadata.unsupported.iter().fold(bytes, |sum, status| {
             sum.saturating_add(status.message.len())
@@ -108,10 +118,11 @@ impl Publisher {
         }
         if oversized {
             let package = &catalog.packages[package_index];
-            match cache.store_package_profiled_with_progress(
+            match cache.store_package_bound_with_progress(
                 package,
                 &metadata.rows,
                 &metadata.unsupported,
+                epoch,
                 cancel,
                 |done| {
                     notice(generation, tx, last, || {
@@ -137,6 +148,7 @@ impl Publisher {
         self.pending.push(Pending {
             package_index,
             metadata: metadata.clone(),
+            epoch: epoch.clone(),
         });
         self.records += records;
         self.bytes += bytes;
@@ -164,13 +176,14 @@ impl Publisher {
         self.bytes = 0;
         let updates = pending
             .iter()
-            .map(|p| CachePackageUpdate {
+            .map(|p| BoundCachePackageUpdate {
                 package: &catalog.packages[p.package_index],
                 rows: &p.metadata.rows,
                 unsupported: &p.metadata.unsupported,
+                epoch: &p.epoch,
             })
             .collect::<Vec<_>>();
-        match cache.store_packages_with_progress(&updates, self.limits, cancel, |p| {
+        match cache.store_packages_bound_with_progress(&updates, self.limits, cancel, |p| {
             notice(generation, tx, last, || {
                 format!(
                     "Caching appearance metadata · {} / {} records · {} complete sources",

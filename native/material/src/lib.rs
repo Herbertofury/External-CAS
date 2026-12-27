@@ -5,6 +5,7 @@ pub mod color;
 pub mod skin;
 pub mod texture;
 pub mod shader;
+pub mod specular_cube;
 pub mod cas_lighting;
 pub mod layers;
 pub mod character_atlas;

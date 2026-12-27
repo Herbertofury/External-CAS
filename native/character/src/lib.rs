@@ -6,7 +6,8 @@ mod selection;
 pub use selection::{excluded_by_reference_mask, PartSelection, PartSubstitution};
 mod packed;
 mod tuning;
-pub use packed::{inspect_combined_data, inspect_combined_tuning,inspect_packed_xml_document};
+mod tuning_budget;
+pub use packed::{inspect_combined_data, inspect_combined_tuning,inspect_packed_xml_document,inspect_combined_tuning_cached,combined_tuning_cache_stats,CombinedTuningCacheStats};
 mod reference_tuning;
 pub use reference_tuning::{
     reference_context_matches, select_reference_tuning, ReferenceTuningSelection,
@@ -37,7 +38,7 @@ use std::{
     },
 };
 pub use tuning::{
-    inspect_combined_classes, inspect_tuning_classes, CombinedClassInspection, ResolvedTuningNode, ResolvedTuningRecord,
+    inspect_combined_classes, inspect_tuning_classes, inspect_combined_classes_with_budget, inspect_tuning_classes_with_budget, CombinedClassInspection, ResolvedTuningNode, ResolvedTuningRecord,
 };
 pub use tuning::{inspect_combined_xml, CombinedXmlInspection, TuningContext, TuningRecord};
 #[derive(Clone, Debug)]
@@ -681,10 +682,8 @@ pub fn assemble_character_with_progress<'a>(
         }
     }
     let tuning_keys = catalog
-        .by_key
-        .keys()
-        .filter(|k| k.type_id == 0x62e94d38)
-        .copied()
+        .keys_matching(0x62e94d38, None, None)
+        .into_iter()
         .collect::<std::collections::BTreeSet<_>>();
     if tuning_keys.len() > 4096 {
         plan.gates.push(gate(
@@ -711,10 +710,10 @@ pub fn assemble_character_with_progress<'a>(
             };
             if let Some(raw) = &source.bytes {
                 observation.binary = Some(raw.starts_with(b"DATA"));
-                match inspect_combined_tuning(raw, cancel) {
+                match inspect_combined_tuning_cached(raw, cancel) {
                     Ok(inspection) => {
                         observation.issues.extend(inspection.issues.iter().cloned());
-                        observation.inspection = Some(Arc::new(inspection));
+                        observation.inspection = Some(inspection);
                     }
                     Err(e) => observation.issues.push(e.to_string()),
                 }

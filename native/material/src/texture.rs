@@ -7,6 +7,37 @@ pub struct Texture {
     pub rgba: Vec<u8>,
     pub warnings: Vec<String>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RlesAuxiliaryRun {
+    pub first_block: u32,
+    pub block_count: u32,
+    /// Byte offset in the original resource. Each positioned block has 16 bytes.
+    pub source_offset: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RlesMipLayout {
+    pub width: u32,
+    pub height: u32,
+    pub auxiliary_runs: Vec<RlesAuxiliaryRun>,
+}
+
+pub(crate) fn rles_layout_bytes(layout: &[RlesMipLayout]) -> u64 {
+    (std::mem::size_of_val(layout)
+        + layout.iter().map(|mip| mip.auxiliary_runs.capacity()
+            * std::mem::size_of::<RlesAuxiliaryRun>()).sum::<usize>()) as u64
+}
+
+/// Restores the primary image and records the per-mip positions of the
+/// original auxiliary blocks. The stage-4 compositor's use of those blocks
+/// is separate from locating them in the container.
+pub fn decode_rles_input(data: &[u8], layout_budget: u64) -> Result<(Texture, Vec<RlesMipLayout>), String> {
+    if data.get(..8) != Some(b"DXT5RLES") {
+        return Err("Specular texture input requires DXT5/RLES".into());
+    }
+    decode_rle_inner(data, Some(layout_budget))
+}
 const LIMIT: usize = 256 * 1024 * 1024;
 fn u16le(b: &[u8], at: usize) -> Result<usize, String> {
     Ok(u16::from_le_bytes(
@@ -140,6 +171,10 @@ fn decode_dds(data: &[u8]) -> Result<Texture, String> {
     })
 }
 fn decode_rle(data: &[u8]) -> Result<Texture, String> {
+    decode_rle_inner(data, None).map(|(image, _)| image)
+}
+
+fn decode_rle_inner(data: &[u8], layout_budget: Option<u64>) -> Result<(Texture, Vec<RlesMipLayout>), String> {
     if data.len() < 36 || data.len() > LIMIT {
         return Err("Invalid RLE input extent".into());
     }
@@ -167,6 +202,14 @@ fn decode_rle(data: &[u8]) -> Result<Texture, String> {
     sentinel.push(data.len());
     headers.push(sentinel);
     let mut first = None;
+    let mut layout = Vec::new();
+    let mut remaining_layout_bytes = layout_budget.unwrap_or_default();
+    if layout_budget.is_some() {
+        remaining_layout_bytes = remaining_layout_bytes
+            .checked_sub((mips * std::mem::size_of::<RlesMipLayout>()) as u64)
+            .ok_or("RLES auxiliary layout exceeds budget")?;
+        layout.reserve_exact(mips);
+    }
     let mut decoded_bytes = 0usize;
     for mip in 0..mips {
         let mut offsets = headers[mip].clone();
@@ -189,6 +232,7 @@ fn decode_rle(data: &[u8]) -> Result<Texture, String> {
             return Err("RLE decoded size or command extent".into());
         }
         let mut bc3 = vec![0u8; blocks * 16];
+        let mut auxiliary_runs: Vec<RlesAuxiliaryRun> = Vec::new();
         let mut count = 0;
         while offsets[0] < end[0] {
             let command = u16le(data, offsets[0])?;
@@ -198,6 +242,28 @@ fn decode_rle(data: &[u8]) -> Result<Texture, String> {
             if op == 3 || count + run > blocks {
                 return Err("Unsupported RLE command".into());
             }
+            // s4pi RLEResource.ToDDS / ToBlock4DDS at fff19365:
+            // operation 1 advances the auxiliary stream. Operation 2
+            // carries all four primary streams and no auxiliary block.
+            if rles && op == 1 && run != 0 {
+                if layout_budget.is_some() {
+                    if auxiliary_runs.len() == auxiliary_runs.capacity() {
+                        let more = auxiliary_runs.len().max(1);
+                        remaining_layout_bytes = remaining_layout_bytes
+                            .checked_sub((more * std::mem::size_of::<RlesAuxiliaryRun>()) as u64)
+                            .ok_or("RLES auxiliary layout exceeds budget")?;
+                        auxiliary_runs.reserve_exact(more);
+                    }
+                    auxiliary_runs.push(RlesAuxiliaryRun {
+                        first_block: count as u32,
+                        block_count: run as u32,
+                        source_offset: offsets[5] as u32,
+                    });
+                }
+                offsets[5] = offsets[5].checked_add(run * 16)
+                    .filter(|next| *next <= end[5])
+                    .ok_or("Truncated RLES auxiliary stream")?;
+            }
             for _ in 0..run {
                 let dst = count * 16;
                 count += 1;
@@ -206,14 +272,14 @@ fn decode_rle(data: &[u8]) -> Result<Texture, String> {
                         bc3[dst..dst + 8].copy_from_slice(&[0, 5, 0, 0, 0, 0, 0, 0]);
                         bc3[dst + 8..dst + 16].copy_from_slice(&[0, 5, 0, 0, 0, 0, 0, 0]);
                     }
-                    1 => {
-                        copy_stream(data, &mut offsets, end, 3, 2, &mut bc3[dst..dst + 2])?;
-                        copy_stream(data, &mut offsets, end, 4, 6, &mut bc3[dst + 2..dst + 8])?;
+                    2 if !rles => {
+                        bc3[dst..dst + 8].copy_from_slice(&[0, 5, 255, 255, 255, 255, 255, 255]);
                         copy_stream(data, &mut offsets, end, 1, 4, &mut bc3[dst + 8..dst + 12])?;
                         copy_stream(data, &mut offsets, end, 2, 4, &mut bc3[dst + 12..dst + 16])?;
                     }
-                    2 => {
-                        bc3[dst..dst + 8].copy_from_slice(&[0, 5, 255, 255, 255, 255, 255, 255]);
+                    1 | 2 => {
+                        copy_stream(data, &mut offsets, end, 3, 2, &mut bc3[dst..dst + 2])?;
+                        copy_stream(data, &mut offsets, end, 4, 6, &mut bc3[dst + 2..dst + 8])?;
                         copy_stream(data, &mut offsets, end, 1, 4, &mut bc3[dst + 8..dst + 12])?;
                         copy_stream(data, &mut offsets, end, 2, 4, &mut bc3[dst + 12..dst + 16])?;
                     }
@@ -221,34 +287,26 @@ fn decode_rle(data: &[u8]) -> Result<Texture, String> {
                 }
             }
         }
-        let required = if rles { 3 } else { 5 };
-        if count != blocks || (0..required).any(|i| offsets[i] != end[i]) {
+        if count != blocks || (0..streams).any(|i| offsets[i] != end[i]) {
             return Err("Incomplete RLE mip".into());
         }
-        if rles {
-            for i in 3..streams {
-                decoded_bytes = decoded_bytes
-                    .checked_add(end[i] - offsets[i])
-                    .ok_or("RLES size overflow")?;
-            }
-        }
-        if decoded_bytes > LIMIT {
-            return Err("RLES decoded size limit".into());
+        if layout_budget.is_some() {
+            layout.push(RlesMipLayout { width: w as u32, height: h as u32, auxiliary_runs });
         }
         if mip == 0 {
             first = Some(decode_bc3(w, h, &bc3)?);
         }
     }
-    Ok(Texture {
+    Ok((Texture {
         width: width as u32,
         height: height as u32,
         rgba: first.unwrap(),
         warnings: if rles {
-            vec!["RLES auxiliary material streams are preserved in the source; their appearance is not yet interpreted.".into()]
+            vec!["RLES auxiliary block placement is validated; its compositor role remains unresolved.".into()]
         } else {
             Vec::new()
         },
-    })
+    }, layout))
 }
 fn copy_stream(
     data: &[u8],
@@ -467,6 +525,39 @@ mod tests {
         let decoded = decode(&opaque_red()).unwrap();
         assert_eq!((decoded.width, decoded.height), (4, 4));
         assert!(decoded.rgba.chunks_exact(4).all(|p| p == [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn rles_primary_only_reads_stored_alpha_and_auxiliary_keeps_block_position() {
+        let mut source = b"DXT5RLES".to_vec();
+        for value in [12u16, 4, 1, 0] {
+            source.extend(value.to_le_bytes());
+        }
+        for offset in [40u32, 46, 54, 62, 66, 78] {
+            source.extend(offset.to_le_bytes());
+        }
+        source.extend([6, 0, 5, 0, 4, 0]); // Primary only, primary with auxiliary, transparent.
+        source.extend([0, 248, 0, 0, 224, 7, 0, 0]); // Red and green BC3 endpoints.
+        source.extend([0; 8]); // Select the first color endpoint.
+        source.extend([17, 0, 73, 0]);
+        source.extend([0; 12]); // Select each stored first alpha endpoint.
+        source.extend([0x31; 16]); // Authored auxiliary block belongs to block 1.
+
+        let (image, layout) = decode_rles_input(&source, 1024).unwrap();
+        assert_eq!((image.width, image.height), (12, 4));
+        assert_eq!(&image.rgba[0..4], &[255, 0, 0, 17]);
+        assert_eq!(&image.rgba[16..20], &[0, 255, 0, 73]);
+        assert_eq!(&image.rgba[32..36], &[0, 162, 0, 0]);
+        assert_eq!(layout, [RlesMipLayout {
+            width: 12,
+            height: 4,
+            auxiliary_runs: vec![RlesAuxiliaryRun { first_block: 1, block_count: 1, source_offset: 78 }],
+        }]);
+        assert_eq!(image.rgba, decode(&source).unwrap().rgba);
+        assert!(decode_rles_input(&source, rles_layout_bytes(&layout) - 1).is_err());
+        assert!(decode(&source[..source.len() - 1]).is_err());
+        source.push(0);
+        assert!(decode(&source).is_err());
     }
     #[test]
     fn all_rle_truncations_rejected() {

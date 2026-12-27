@@ -1,19 +1,48 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod cas_ui;
+mod hub;
+mod sim_portraits;
 mod character_view;
 mod color_controls;
+mod draft_archive;
 mod gallery;
 mod library;
 mod persistence;
+mod prepared_disk;
 mod profiling;
+mod startup_diagnostics;
 mod room_view;
+mod room_selection;
 mod source_ui;
 mod storage;
+mod static_icons;
+mod trait_metadata;
+mod household_ui;
+mod original_appearance;
+mod original_aspirations;
+mod preference_items;
+mod scene_binding_check;
+mod pack_capabilities;
+mod sim_info_ui;
+mod skin_tone_ui;
+mod selected_swatch_ui;
+mod trait_groups_ui;
+mod trait_catalog_ui;
+mod available_traits;
+mod trait_registry_disk;
+mod ui_strings;
+mod room_disk;
+mod browse_view;
+mod preference_sources;
+mod ui_source_epoch;
+mod source_catalog;
+mod cheat_sheet;
 mod texture;
 mod viewport;
 mod wardrobe_evidence;
 
 use eframe::egui;
+use sha2::Digest;
 use external_cas_assets::ResourceKey;
 use external_cas_session::{
     CameraState, ClipSelection, PinnedFile, ResourceSelection, SessionState,
@@ -31,19 +60,41 @@ use std::{
 
 #[derive(Default)]
 struct Startup {
+    workspace: bool,
+    workspace_sources: Vec<PathBuf>,
+    workspace_live: Option<PathBuf>,
+    workspace_owner: Option<external_cas_link::owner::OwnerBinding>,
+    workspace_record: Option<(PathBuf,String)>,
+    workspace_preview: bool,
+    workspace_open_active: bool,
+    workspace_review: bool,
+    workspace_page: Option<hub::Page>,
+    workspace_member: Option<u64>,
+    workspace_open_all: bool,
+    workspace_room: bool,
+    diagnostic_area: Option<external_cas_room::SourceUiCameraArea>,
+    viewport_size: Option<[u32;2]>,
     roots: Vec<PathBuf>,
     ui_assets: Option<PathBuf>,
     source_ui_root: Option<String>,
+    movie_overrides: Vec<external_cas_fidelity::installed::SourcePin>,
     source_ui_locale: Option<String>,
     source_ui_strings: Option<PathBuf>,
     game_root: Option<PathBuf>,
+    room_selection: room_selection::RoomSelection,
+    base_room_only: bool,
     sim_view: bool,
+    animate_idle: bool,
     character_assets: Vec<PathBuf>,
     selection: Option<ResourceKey>,
     hidden: bool,
     report: Option<PathBuf>,
     capture: Option<PathBuf>,
     exit_on_ready: bool,
+    close_after_ms: Option<u64>,
+    diagnostic_timeout_ms: Option<u64>,
+    wait_prepared_cache: bool,
+    switch_slots: std::collections::VecDeque<usize>,
     rig: Option<PathBuf>,
     pose: Option<ResourceKey>,
     tick: f32,
@@ -66,6 +117,12 @@ struct Startup {
     requested_color: Option<u64>,
 }
 impl Startup {
+    /// An explicit item-preview CLI request takes precedence; a saved item
+    /// selection is browser context and does not change a saved whole-Sim view.
+    fn whole_sim_mode(&self, state: &SessionState) -> bool {
+        self.sim_view || (!self.selection_requested && state.extra
+            .get("whole_sim_view").and_then(|v| v.as_bool()).unwrap_or(true))
+    }
     fn parse() -> Result<Self, String> {
         Self::parse_args(std::env::args().skip(1))
     }
@@ -75,9 +132,91 @@ impl Startup {
         let mut session_root = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
+                "--workspace" => out.workspace = true,
+                "--apex-preview" => {
+                    out.workspace=true;
+                    out.workspace_preview=true;
+                }
+                "--apex-open-active" => {
+                    out.workspace=true;
+                    out.workspace_open_active=true;
+                }
+                "--apex-record" => {
+                    let path=absolute_path(args.next().ok_or("Provide an Apex history receipt path")?.into())?;
+                    let sha=args.next().ok_or("Provide the exact receipt SHA-256")?;
+                    external_cas_link::live::parse_hex::<32>(&sha).map_err(|e|e.to_string())?;
+                    out.workspace_record=Some((path,sha));
+                    out.workspace=true;
+                }
+                "--workspace-room" => {
+                    out.workspace = true;
+                    out.workspace_room = true;
+                }
+                "--source-camera-area" => {
+                    if out.diagnostic_area.is_some() {
+                        return Err("Choose one verified camera area per diagnostic run".into());
+                    }
+                    out.diagnostic_area=Some(match args.next().as_deref() {
+                        Some("personality")=>external_cas_room::SourceUiCameraArea::Personality,
+                        Some("clothing")=>external_cas_room::SourceUiCameraArea::ClothingCatalog,
+                        _=>return Err("Choose personality or clothing for the source camera area".into()),
+                    });
+                }
+                "--viewport" => {
+                    let size=args.next().ok_or("Use WIDTHxHEIGHT")?;
+                    let (width,height)=size.split_once('x').ok_or("Use WIDTHxHEIGHT")?;
+                    let width=width.parse::<u32>().map_err(|_|"Invalid viewport width")?;
+                    let height=height.parse::<u32>().map_err(|_|"Invalid viewport height")?;
+                    if !(1000..=7680).contains(&width)||!(650..=4320).contains(&height){
+                        return Err("Choose a viewport between 1000x650 and 7680x4320.".into())
+                    }
+                    out.viewport_size=Some([width,height]);
+                }
+                "--apex-owner" => {
+                    let exe=args.next().ok_or("Provide the trusted installed Sims CLI path")?;
+                    let expected=args.next().ok_or("Provide the SHA-256 of the Sims CLI")?;
+                    let config=args.next().ok_or("Provide the local read and write grant configuration")?;
+                    let pin=external_cas_link::live::parse_hex::<32>(&expected).map_err(|e|e.to_string())?;
+                    out.workspace_owner=Some(external_cas_link::owner::OwnerBinding::new(exe,pin,config)
+                        .map_err(|e|e.to_string())?);
+                    out.workspace=true;
+                }
+                "--workspace-page" => {
+                    out.workspace = true;
+                    out.workspace_page = Some(hub::Page::parse(&args.next().ok_or("Missing workspace page")?)?);
+                }
+                "--workspace-open-all" => {
+                    out.workspace = true;
+                    out.workspace_open_all = true;
+                }
+                "--workspace-sim" => {
+                    out.workspace = true;
+                    let id = args.next().ok_or("Provide a decimal Sim ID")?;
+                    out.workspace_member = Some(id.parse::<u64>().ok().filter(|v|*v>0&&v.to_string()==id)
+                        .ok_or("Use the exact positive decimal Sim ID")?);
+                }
+                "--workspace-source" => {
+                    out.workspace = true;
+                    let path = args.next().ok_or("Provide a .save, Tray folder or project")?;
+                    out.workspace_sources.push(absolute_path(path.into())?);
+                }
+                "--workspace-live" => {
+                    out.workspace = true;
+                    out.workspace_live = Some(absolute_path(args.next().ok_or("Provide the paired profile folder")?.into())?);
+                }
+                "--workspace-review" => {
+                    out.workspace = true;
+                    out.workspace_review = true;
+                }
                 "--assets" => out.roots.push(PathBuf::from(
                     args.next().ok_or("--assets requires a path")?,
                 )),
+                "--source-ui-overrides" => {
+                    if !out.movie_overrides.is_empty(){return Err("Choose a single reviewed movie provider file".into());}
+                    let file=absolute_path(args.next().ok_or("Supply a local movie selection JSON file")?.into())?;
+                    let pin=args.next().ok_or("Supply the SHA-256 of the reviewed movie selection")?;
+                    out.movie_overrides=source_ui::read_movie_overrides(&file,&pin)?;
+                }
                 "--ui-assets" => {
                     out.ui_assets = Some(absolute_path(
                         args.next()
@@ -111,7 +250,16 @@ impl Startup {
                             .into(),
                     )?)
                 }
+                "--room-mods" => {
+                    if out.room_selection.root.is_some() {return Err("Choose one room Mods folder".into());}
+                    out.room_selection.root = Some(absolute_path(args.next().ok_or("--room-mods requires a Mods folder")?.into())?);
+                }
+                "--room-package" => out.room_selection.packages.push(absolute_path(
+                    args.next().ok_or("--room-package requires a selected local package")?.into())?),
+                "--offline-room-preview" => out.room_selection.offline_preview = true,
+                "--base-room-only" => out.base_room_only = true,
                 "--sim-view" => out.sim_view = true,
+                "--animate-idle" => out.animate_idle = true,
                 "--character-assets" => out.character_assets.push(absolute_path(
                     args.next()
                         .ok_or("--character-assets requires an explicit diagnostic package scope")?
@@ -134,6 +282,20 @@ impl Startup {
                 }
                 "--hidden" => out.hidden = true,
                 "--exit-on-ready" => out.exit_on_ready = true,
+                "--diagnostic-timeout-ms" => {
+                    let value: u64 = args.next().ok_or("--diagnostic-timeout-ms requires milliseconds")?
+                        .parse().map_err(|_| "Invalid diagnostic deadline")?;
+                    if !(1..=900_000).contains(&value) { return Err("Diagnostic deadline must be 1–900000 ms".into()); }
+                    out.diagnostic_timeout_ms = Some(value);
+                }
+                "--wait-prepared-cache" => out.wait_prepared_cache = true,
+                "--close-after-ms" => out.close_after_ms = Some(
+                    args.next().ok_or("--close-after-ms requires milliseconds")?
+                        .parse().map_err(|_| "Invalid --close-after-ms")?,
+                ),
+                "--switch-slots" => out.switch_slots = args.next().ok_or("--switch-slots requires slot indices")?
+                    .split(',').map(|value|value.parse::<usize>().map_err(|_|"Invalid --switch-slots index"))
+                    .collect::<Result<_,_>>()?,
                 "--rig" => out.rig = Some(args.next().ok_or("--rig requires a path")?.into()),
                 "--pose" => {
                     out.pose_requested = true;
@@ -254,6 +416,19 @@ impl Startup {
                 _ => return Err(format!("Unknown argument: {arg}")),
             }
         }
+        if out.diagnostic_timeout_ms.is_some() && !out.exit_on_ready {
+            return Err("A diagnostic deadline requires --exit-on-ready".into());
+        }
+        out.room_selection.validate()?;
+        if !out.movie_overrides.is_empty() && out.source_ui_root.is_none(){
+            return Err("Movie selection requires an explicit original UI root and locale".into());
+        }
+        if out.diagnostic_area.is_some() && (!out.hidden || out.source_ui_root.is_some()) {
+            return Err("Camera area selection requires a hidden diagnostic with no active original movie".into());
+        }
+        if out.base_room_only && out.room_selection.root.is_some() {
+            return Err("Choose either the base room or a Mods selection".into());
+        }
         if out.source_ui_root.is_some()
             && (out.ui_assets.is_none()
                 || out.source_ui_locale.is_none()
@@ -289,6 +464,19 @@ impl Startup {
 #[cfg(test)]
 mod startup_storage_tests {
     use super::*;
+
+    #[test]
+    fn unattended_diagnostic_deadline_is_explicit_and_bounded() {
+        let options = Startup::parse_args(["--hidden", "--exit-on-ready", "--diagnostic-timeout-ms", "45000"]
+            .into_iter().map(str::to_owned)).unwrap();
+        assert_eq!(startup_diagnostics::timeout(options.hidden, options.exit_on_ready,
+            options.diagnostic_timeout_ms), Some(Duration::from_secs(45)));
+        for args in [vec!["--diagnostic-timeout-ms", "100"],
+            vec!["--exit-on-ready", "--diagnostic-timeout-ms", "0"],
+            vec!["--exit-on-ready", "--diagnostic-timeout-ms", "900001"]] {
+            assert!(Startup::parse_args(args.into_iter().map(str::to_owned)).is_err());
+        }
+    }
 
     #[test]
     fn portable_root_argument_resolves_from_launch_directory() {
@@ -327,22 +515,45 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    storage::set_worker_paths(&startup.data_paths);
+    let size=startup.viewport_size.unwrap_or([1440,900]);
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size([size[0] as f32,size[1] as f32])
+        .with_min_inner_size([1000., 650.])
+        .with_active(false);
+    let viewport = if startup.hidden {
+        // eframe shows a new window after its first paint. Keep unattended
+        // diagnostics off the desktop even for that first presentation.
+        viewport.with_taskbar(false).with_position([-32_000., -32_000.]).with_visible(false)
+    } else {
+        viewport
+    };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1440., 900.])
-            .with_min_inner_size([1000., 650.])
-            .with_active(false)
-            .with_visible(!startup.hidden),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     let diagnostic_failed = Arc::new(AtomicBool::new(false));
     let result_failed = diagnostic_failed.clone();
+    let diagnostic_report = startup.report.clone();
+    let diagnostic_capture_requested = startup.capture.is_some();
     let result = eframe::run_native(
         "External CAS",
         options,
         Box::new(move |cc| Ok(Box::new(Studio::new(cc, startup, diagnostic_failed)))),
     );
+    if let Err(error) = &result {
+        let report = serde_json::json!({"application":"External CAS","end_to_end_accepted":false,
+            "ready_after_ms":null,"diagnostic":{"outcome":"failed","failure":"native_window_initialization",
+            "blocked_stages":["native_window"]},"errors":[error.to_string()],
+            "capture":{"status":if diagnostic_capture_requested {"not_saved"} else {"not_requested"},
+            "reason":"native_window_initialization"}});
+        if let Some(path) = &diagnostic_report {
+            if let Err(error) = startup_diagnostics::write_report(path, report.to_string().as_bytes()) {
+                eprintln!("Could not write startup failure report: {error}");
+            }
+        }
+    }
     if result_failed.load(Ordering::Relaxed) {
         std::process::exit(1);
     }
@@ -386,29 +597,28 @@ fn absolute_path(path: PathBuf) -> Result<PathBuf, String> {
 fn hash_string(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn same_provider_path(a: &std::path::Path, b: &std::path::Path) -> bool {
-    if a == b {
-        return true;
-    }
+/// Keep native OS path bytes intact, including non-Unicode Windows names.
+/// Normal and verbatim drive/UNC spellings share a key. No filesystem access.
+fn provider_key(path: &std::path::Path) -> Vec<u8> {
+    let bytes = path.as_os_str().as_encoded_bytes();
     #[cfg(windows)]
     {
-        // Package discovery returns Windows canonical verbatim paths. Compare
-        // that spelling with ordinary drive/UNC paths without merging distinct
-        // provider filenames or probing every source file on the UI thread.
-        fn spelling(path: &std::path::Path) -> String {
-            let value = path.to_string_lossy().replace('/', "\\");
-            if let Some(rest) = value.strip_prefix("\\\\?\\UNC\\") {
-                format!("\\\\{rest}")
-            } else {
-                value.strip_prefix("\\\\?\\").unwrap_or(&value).to_owned()
-            }
+        let mut key: Vec<u8> = bytes.iter().map(|&c| {
+            if c == b'/' { b'\\' } else { c.to_ascii_lowercase() }
+        }).collect();
+        if key.starts_with(br"\\?\unc\") {
+            key.drain(..6);
+            key[0] = b'\\';
+        } else if key.starts_with(br"\\?\") {
+            key.drain(..4);
         }
-        spelling(a).eq_ignore_ascii_case(&spelling(b))
+        key
     }
     #[cfg(not(windows))]
-    {
-        false
-    }
+    bytes.to_vec()
+}
+fn same_provider_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || provider_key(a) == provider_key(b)
 }
 /// A persisted Wardrobe receipt is not authority for Whole-Sim or an
 /// unprepared scene. Whole-Sim draft operations must recheck its live pins.
@@ -442,6 +652,7 @@ struct SessionUi {
     saving: bool,
     dirty_at: Option<Instant>,
     last_saved: Option<SessionState>,
+    last_save_elapsed_ms: Option<f64>,
     snapshot: Option<PathBuf>,
     error: Option<String>,
     restored: bool,
@@ -466,18 +677,39 @@ struct CharacterContext {
     identity: character_view::Identity,
     pins: Vec<library::SourcePin>,
 }
+#[derive(Default)]
+struct SwitchProbe {
+    pending: std::collections::VecDeque<usize>,
+    active: Option<(usize, Instant, Option<u64>)>,
+    records: Vec<serde_json::Value>,
+}
+impl SwitchProbe {
+    fn finished(&self) -> bool { self.pending.is_empty() && self.active.is_none() }
+}
 struct Studio {
+    workspace: hub::Workspace,
     viewport: viewport::Viewport,
     ui_assets: cas_ui::InstalledUiState,
     source_ui: Option<source_ui::State>,
     ui_restore_required: bool,
+    ui_discovery_attempted: bool,
     room: room_view::RoomState,
     character: character_view::CharacterState,
+    presented_character: Option<character_view::Identity>,
+    pending_character_color: Option<(Option<character_view::ColorPreview>, Instant)>,
     whole_sim: bool,
+    cas_panel_open: bool,
+    close_started_at: Option<Instant>,
+    close_interrupted_loading: bool,
+    switch_probe: SwitchProbe,
     sim_camera_initialized: bool,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     library: Option<Arc<library::Library>>,
+    selected_library: Option<Arc<library::Library>>,
+    browse: browse_view::State,
+    browse_epoch: u64,
+    browse_at_close: Option<serde_json::Value>,
     rows: Vec<usize>,
     gallery_groups: Vec<library::GalleryGroup>,
     gallery: gallery::Gallery,
@@ -492,6 +724,9 @@ struct Studio {
     search_first_frame_ms: Option<f64>,
     search_thumbnails_ready_ms: Option<f64>,
     initial_ready_ms: Option<f64>,
+    first_character_frame: Option<u64>,
+    native_first_presented_ms: Option<f64>,
+    native_first_presented_during_browse: bool,
     scan_cancel: Arc<AtomicBool>,
     search_cancel: Arc<AtomicBool>,
     preview_cancel: Arc<AtomicBool>,
@@ -519,12 +754,15 @@ struct Studio {
     started: Instant,
     ready: bool,
     capture_requested: bool,
+    capture_requested_at: Option<Instant>,
+    diagnostic_capture: Option<serde_json::Value>,
     report_written: bool,
     draft: Option<external_cas_tray::ProjectDraft>,
     slot: Option<usize>,
     geometries: Vec<external_cas_assets::Geometry>,
     rig: Option<external_cas_animation::Rig>,
     bind: Option<external_cas_animation::BindPose>,
+    pose_globals: Vec<external_cas_animation::Matrix4>,
     clip: Option<external_cas_animation::Clip>,
     native_idle: Option<external_cas_animation::Clip>,
     clip_is_native_idle: bool,
@@ -575,19 +813,31 @@ impl Studio {
         cc.egui_ctx.set_global_style(style);
         let (tx, rx) = mpsc::channel();
         let mut out = Self {
+            workspace: hub::Workspace::new(&startup),
             viewport: viewport::Viewport::new(
                 cc.wgpu_render_state.clone().expect("wgpu is required"),
             ),
             ui_assets: cas_ui::InstalledUiState::new(),
             source_ui: None,
             ui_restore_required: false,
+            ui_discovery_attempted: false,
             room: room_view::RoomState::default(),
             character: character_view::CharacterState::default(),
+            presented_character: None,
+            pending_character_color: None,
+            cas_panel_open: !startup.sim_view && startup.project.is_none(),
+            close_started_at: None,
+            close_interrupted_loading: false,
+            switch_probe: SwitchProbe { pending: startup.switch_slots.clone(), ..Default::default() },
             whole_sim: startup.sim_view || !startup.selection_requested,
             sim_camera_initialized: false,
             tx,
             rx,
             library: None,
+            selected_library: None,
+            browse: browse_view::State::default(),
+            browse_epoch: 1u64<<63,
+            browse_at_close: None,
             rows: Vec::new(),
             gallery_groups: Vec::new(),
             gallery: gallery::Gallery::new(),
@@ -602,6 +852,9 @@ impl Studio {
             search_first_frame_ms: None,
             search_thumbnails_ready_ms: None,
             initial_ready_ms: None,
+            first_character_frame: None,
+            native_first_presented_ms: None,
+            native_first_presented_during_browse: false,
             scan_cancel: Arc::new(AtomicBool::new(false)),
             search_cancel: Arc::new(AtomicBool::new(false)),
             preview_cancel: Arc::new(AtomicBool::new(false)),
@@ -629,12 +882,15 @@ impl Studio {
             started: Instant::now(),
             ready: false,
             capture_requested: false,
+            capture_requested_at: None,
+            diagnostic_capture: None,
             report_written: false,
             draft: None,
             slot: None,
             geometries: Vec::new(),
             rig: None,
             bind: None,
+            pose_globals: Vec::new(),
             clip: None,
             native_idle: None,
             clip_is_native_idle: false,
@@ -664,6 +920,7 @@ impl Studio {
             allow_close: false,
             profile: profiling::Profile::new(),
         };
+        out.viewport.source_area=out.startup.diagnostic_area;
         if let Some(query) = out.startup.query.clone() {
             out.query = query;
         }
@@ -671,8 +928,10 @@ impl Studio {
         if let Some(columns) = out.startup.catalog_columns {
             out.gallery.columns = columns;
         }
-        if let Some(path) = out.startup.ui_assets.clone() {
-            out.ui_assets.load(&cc.egui_ctx, path);
+        if out.startup.source_ui_root.is_none() {
+            if let Some(path) = out.startup.ui_assets.clone() {
+                out.ui_assets.load(&cc.egui_ctx, path);
+            }
         }
         if let Some(root) = out.startup.source_ui_root.clone() {
             out.source_ui = Some(source_ui::State::start(
@@ -691,6 +950,7 @@ impl Studio {
                     .source_ui_strings
                     .clone()
                     .expect("locale package validated"),
+                out.startup.movie_overrides.clone(),
             ));
         }
         if !out.startup.exit_on_ready || out.startup.data_paths.session_root.is_some() {
@@ -717,6 +977,16 @@ impl Studio {
             return;
         }
         self.startup_started = true;
+        if !self.startup.base_room_only && self.startup.room_selection.root.is_none() {
+            if let Some(value) = self.session.state.extra.get("room_selection_v1") {
+                match serde_json::from_value::<room_selection::RoomSelection>(value.clone()) {
+                    Ok(choice) if choice.validate().is_ok() => self.startup.room_selection = choice,
+                    _ => self.errors.push("Saved room settings require review. The original session is retained.".into()),
+                }
+            }
+        }
+        self.room.selection = self.startup.room_selection.clone();
+        self.whole_sim = self.startup.whole_sim_mode(&self.session.state);
         self.session.restore_pending = true;
         if let Some(camera) = self.startup.camera.clone() {
             self.session.restore_camera = Some(camera);
@@ -818,7 +1088,6 @@ impl Studio {
                                 );
                                 if same_scope && self.startup.selection.is_none() {
                                     self.session.restore_selection = state.selection.clone();
-                                    self.startup.selection_requested = state.selection.is_some();
                                 }
                                 if same_scope && self.startup.pose.is_none() {
                                     self.session.restore_clip = state.clip.clone();
@@ -867,9 +1136,12 @@ impl Studio {
                             self.session.error = Some(error);
                         }
                     }
-                    self.begin_startup();
+                    if !self.closing {
+                        self.begin_startup();
+                    }
                 }
-                persistence::Reply::Saved { state, result } => {
+                persistence::Reply::Saved { state, result, elapsed_ms } => {
+                    self.session.last_save_elapsed_ms = Some(elapsed_ms);
                     self.session.saving = false;
                     match result {
                         Ok(receipt) => {
@@ -893,6 +1165,13 @@ impl Studio {
     }
     fn context_snapshot(&self) -> SessionState {
         let mut state = self.session.state.clone();
+        if self.scanning && (self.character.receipt.as_ref().is_some_and(|receipt|
+            self.whole_sim && receipt.identity.roots == self.pending_scan_roots)
+            || (!self.whole_sim && self.selected_library.is_some() && !self.preparing
+                && self.scene_generation==self.preview_gen && self.scene_name.is_some()))
+        {
+            state.roots = self.pending_scan_roots.clone();
+        }
         state
             .extra
             .insert("whole_sim_view".into(), serde_json::json!(self.whole_sim));
@@ -906,6 +1185,11 @@ impl Studio {
             );
         }
         if self.room.source.is_some() {
+            if self.startup.base_room_only {
+                state.extra.remove("room_selection_v1");
+            } else if self.room.selection.root.is_some() {
+                state.extra.insert("room_selection_v1".to_owned(), serde_json::json!(&self.room.selection));
+            }
             if let Some(root) = &self.room.requested_root {
                 state
                     .extra
@@ -915,8 +1199,7 @@ impl Studio {
         if let Some(slot) = self
             .draft
             .as_ref()
-            .and_then(|d| d.slots().ok())
-            .and_then(|slots| self.slot.and_then(|index| slots.get(index).cloned()))
+            .and_then(|d| self.slot.and_then(|i| d.slot_at(i).cloned()))
         {
             if let Ok(value) = serde_json::to_value(slot) {
                 state.extra.insert("editing_target".into(), value);
@@ -975,13 +1258,16 @@ impl Studio {
         {
             return;
         }
-        if self.scanning
+        let qualified_page_preview=!self.whole_sim && self.selected_library.is_some()
+            && !self.preparing && self.scene_generation==self.preview_gen && self.scene_name.is_some();
+        if !self.closing && ((self.scanning && !qualified_page_preview && (!self.whole_sim
+            || self.character.receipt.as_ref().is_none_or(|receipt| receipt.identity.roots != self.pending_scan_roots)))
             || self.ui_assets.is_loading()
             || self.preparing
             || self.working_project
             || self.rig_loading
             || self.clip_loading
-            || self.session.restore_pending
+            || self.session.restore_pending)
         {
             return;
         }
@@ -1010,10 +1296,14 @@ impl Studio {
             }
         }
     }
+    fn restore_needs_library(&self) -> bool {
+        self.startup.selection.is_some() || self.session.restore_selection.is_some()
+            || self.startup.pose.is_some() || self.session.restore_clip.is_some()
+    }
     fn finish_restore(&mut self) {
         if !self.startup_started
             || !self.session.restore_pending
-            || self.scanning
+            || (self.scanning && self.restore_needs_library())
             || self.preparing
             || self.working_project
             || self.rig_loading
@@ -1055,8 +1345,7 @@ impl Studio {
                     self.slot = self
                         .draft
                         .as_ref()
-                        .and_then(|d| d.slots().ok())
-                        .and_then(|slots| slots.iter().position(|slot| slot == &target));
+                        .and_then(|d| d.slot_view().position(|slot| slot == &target));
                     if self.slot.is_none() {
                         self.warnings.push("The saved outfit target no longer matches the verified project; select the intended Sim and slot explicitly.".into());
                     }
@@ -1100,8 +1389,7 @@ impl Studio {
                 let slot = self
                     .draft
                     .as_ref()
-                    .and_then(|d| d.slots().ok())
-                    .and_then(|slots| slots.get(index).cloned());
+                    .and_then(|d| d.slot_at(index).cloned());
                 if let (Some(slot), Some(color)) = (slot, color) {
                     let item = self
                         .library
@@ -1152,8 +1440,7 @@ impl Studio {
         let slot = self
             .draft
             .as_ref()
-            .and_then(|draft| draft.slots().ok())
-            .and_then(|slots| slots.get(index).cloned());
+            .and_then(|d| d.slot_at(index).cloned());
         if let (Some(slot), Some(selected)) = (slot, self.selected) {
             if self.scene_generation == self.preview_gen && self.scene_name.is_some() {
                 self.slot = Some(index);
@@ -1170,25 +1457,52 @@ impl Studio {
         );
     }
     fn handle_close(&mut self, ctx: &egui::Context) {
-        if ctx.input(|input| input.viewport().close_requested()) && !self.allow_close {
+        let requested = ctx.input(|input| input.viewport().close_requested())
+            || self.startup.close_after_ms.is_some_and(|ms| self.started.elapsed().as_millis() >= u128::from(ms));
+        if requested && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if requested && !self.allow_close && !self.closing {
+            if let Err(reason)=self.workspace.prepare_close(){
+                self.startup.close_after_ms=None;
+                self.workspace.report_issue(reason);
+                ctx.request_repaint();
+                return
+            }
             self.closing = true;
+            self.close_started_at = Some(Instant::now());
+            self.close_interrupted_loading = !self.ready || self.scanning || self.preparing
+                || self.working_project || self.session.loading || self.character.loading
+                || self.room.loading || self.ui_assets.is_loading()
+                || self.source_ui.as_ref().is_some_and(|source| source.loading);
             self.playing = false;
+            // Preserve the last qualified scene context before canceling reads.
+            // Draft mutations retain their writer and finish verified recovery.
+            self.session.state = self.context_snapshot();
+            self.scan_cancel.store(true, Ordering::Relaxed);
+            self.search_cancel.store(true, Ordering::Relaxed);
+            self.preview_cancel.store(true, Ordering::Relaxed);
+            self.browse_at_close=Some(self.browse.report());
+            self.browse.clear();
+            self.scanning = false;
+            self.searching = false;
+            self.preparing = false;
+            self.rig_loading = false;
+            self.clip_loading = false;
+            self.query_changed = None;
             self.mark_session_dirty();
         }
         if !self.closing || self.allow_close {
             return;
         }
-        if self.scanning
-            || self.preparing
-            || self.working_project
-            || self.rig_loading
-            || self.clip_loading
-            || self.session.loading
-        {
+        if self.working_project || self.session.loading {
             return;
         }
-        self.save_session(true);
+        // No editor work is possible before initial session recovery completes.
+        // Closing there leaves that existing session unchanged.
+        if self.startup_started {
+            self.save_session(true);
+        }
         if self.session.saving {
             return;
         }
@@ -1196,6 +1510,33 @@ impl Studio {
             return;
         }
         self.allow_close = true;
+        if self.startup.close_after_ms.is_some() && !self.report_written {
+            if let Some(path) = &self.startup.report {
+                let report = serde_json::json!({
+                    "application":"External CAS", "close_during_startup":self.close_interrupted_loading,
+                    "close_requested_after_ms":self.startup.close_after_ms,
+                    "close_admitted_after_ms":self.started.elapsed().as_secs_f64()*1000.,
+                    "close_wait_ms":self.close_started_at.map(|at|at.elapsed().as_secs_f64()*1000.),
+                    "session_saved":self.session.snapshot.is_some(),
+                    "session_last_save_elapsed_ms":self.session.last_save_elapsed_ms,
+                    "session_error":self.session.error,"pending_draft_write":self.working_project,
+                    "read_work_canceled":true,"end_to_end_accepted":false,
+                    "native_first_presented_ms":self.native_first_presented_ms,
+                    "native_first_presented_during_browse":self.native_first_presented_during_browse,
+                    "presented_character":self.presented_character,
+                    "native_character":self.character.receipt,
+                    "native_source_catalog":self.character.source_catalog_status(),
+                    "paged_browse":self.browse_at_close,
+                    "native_room_timings":self.room.timings,
+                    "pose_palette_sha256":self.pose_palette_sha256,
+                    "browse_completed":self.library.is_some(),
+                    "errors":self.errors
+                });
+                if let Err(error) = std::fs::write(path, serde_json::to_vec_pretty(&report).unwrap()) {
+                    self.errors.push(format!("Close diagnostic could not be written: {error}"));
+                }
+            }
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
     fn start_scan(&mut self, roots: Vec<PathBuf>) {
@@ -1207,6 +1548,9 @@ impl Studio {
         self.begin_scan(roots);
     }
     fn begin_scan(&mut self, roots: Vec<PathBuf>) {
+        self.browse.clear();
+        self.selected_library=None;
+        self.selected=None;
         self.pending_scan_roots = roots.clone();
         self.scan_cancel.store(true, Ordering::Relaxed);
         self.scan_cancel = Arc::new(AtomicBool::new(false));
@@ -1219,9 +1563,19 @@ impl Studio {
         self.ready = false;
         let (generation, cancel, tx) = (self.scan_gen, self.scan_cancel.clone(), self.tx.clone());
         let cache = self.startup.data_paths.catalog_path.clone();
-        std::thread::spawn(move || library::scan(roots, generation, cancel, cache, tx));
+        let optional_index = self.whole_sim && self.draft.is_some() && !self.restore_needs_library();
+        std::thread::spawn(move || library::scan(roots, generation, cancel, cache, optional_index, tx));
     }
     fn start_search(&mut self) {
+        if self.scanning && self.browse.available() {
+            self.search_requested_at=Some(self.query_changed.unwrap_or_else(Instant::now));
+            self.search_first_frame_ms=None;
+            self.search_thumbnails_ready_ms=None;
+            self.searching=true;
+            self.browse.request(self.query.clone(),self.body,false);
+            self.query_changed=None;
+            return;
+        }
         let Some(library) = &self.library else {
             return;
         };
@@ -1249,12 +1603,16 @@ impl Studio {
         self.select_with_pins(index, None);
     }
     fn select_with_pins(&mut self, index: usize, expected_pins: Option<Vec<library::SourcePin>>) {
-        if self.scanning {
-            return;
-        }
-        let Some(library) = &self.library else {
-            return;
-        };
+        let library=if self.scanning {self.browse.library.clone()}else{self.library.clone()};
+        let Some(library)=library else{return;};
+        self.select_in_library(library,index,expected_pins);
+    }
+    fn selected_library(&self)->Option<&Arc<library::Library>> {
+        self.selected_library.as_ref().or(self.library.as_ref())
+    }
+    fn select_in_library(&mut self,library:Arc<library::Library>,index:usize,expected_pins:Option<Vec<library::SourcePin>>) {
+        if index>=library.items.len(){return;}
+        self.selected_library=Some(library.clone());
         self.whole_sim = false;
         self.character.stop();
         self.selected = Some(index);
@@ -1265,7 +1623,7 @@ impl Studio {
         self.ready = false;
         self.status = "Loading original geometry and material…".into();
         let (library, generation, cancel, tx) = (
-            library.clone(),
+            library,
             self.preview_gen,
             self.preview_cancel.clone(),
             self.tx.clone(),
@@ -1332,13 +1690,40 @@ impl Studio {
         let tx = self.tx.clone();
         std::thread::spawn(move || library::load_pose(library, provider, generation, tx));
     }
-    fn drain(&mut self) {
+    fn drain(&mut self,ctx:&egui::Context) {
+        if self.browse.poll(){
+            self.browse_epoch=self.browse_epoch.wrapping_add(1);
+            self.gallery.reset(self.browse_epoch);
+            self.searching=false;
+            self.search_cache_used=true;
+            self.search_elapsed=Duration::from_secs_f64(self.browse.latest_ms().unwrap_or(0.)/1000.);
+        }
         while let Ok(event) = self.rx.try_recv() {
+            // Closing cancels read results, while a pending draft/recovery
+            // transaction keeps its original generation and acceptance checks.
+            if self.closing && !matches!(&event, Event::Project { .. } | Event::Draft { .. } | Event::Export { .. }) {
+                continue;
+            }
             match event {
+                Event::BrowseSource{generation,catalog} if generation==self.scan_gen=>{
+                    if let Some(path)=self.startup.data_paths.catalog_path.clone(){
+                        self.browse.start(catalog,path,ctx.clone(),self.query.clone(),self.body);
+                    }
+                },
                 Event::Progress {
                     generation,
                     message,
                 } if generation == self.scan_gen => self.status = message,
+                Event::Library{generation,result:Ok(library)} if generation==self.scan_gen && self.selected_library.is_some()=>{
+                    // A page selection keeps its own immutable item table and
+                    // receipt. Completing the index cannot reinterpret its index.
+                    self.scanning=false;
+                    self.session.state.roots=self.pending_scan_roots.clone();
+                    self.library=Some(library);
+                    self.browse.clear();
+                    self.start_search();
+                    self.mark_session_dirty();
+                },
                 Event::Library { generation, result } if generation == self.scan_gen => {
                     self.scanning = false;
                     self.preview_cancel.store(true, Ordering::Relaxed);
@@ -1358,10 +1743,18 @@ impl Studio {
                             if !self.whole_sim {
                                 self.clear_scene();
                             }
-                            self.clip_gen += 1;
-                            self.clip = None;
-                            self.pending_clip = None;
-                            self.clip_loading = false;
+                            // A browse result may arrive after the complete Sim.
+                            // Preserve its actual idle unless an external pose was
+                            // requested or this is an isolated item preview.
+                            if !self.whole_sim || !self.clip_is_native_idle
+                                || self.startup.pose.is_some()
+                                || self.session.restore_clip.is_some()
+                            {
+                                self.clip_gen += 1;
+                                self.clip = None;
+                                self.pending_clip = None;
+                                self.clip_loading = false;
+                            }
                             let saved_selection = self.session.restore_selection.take();
                             let requested_key = self.startup.selection.take().or_else(|| {
                                 saved_selection.as_ref().and_then(|s| s.key.parse().ok())
@@ -1505,13 +1898,12 @@ impl Studio {
                                 self.warnings.extend(preview.warnings);
                                 self.geometries = preview.geometries;
                                 self.scene_name = self
-                                    .library
-                                    .as_ref()
+                                    .selected_library()
                                     .and_then(|l| self.selected.and_then(|i| l.items.get(i)))
                                     .map(|i| i.name.clone());
                                 self.scene_generation = self.preview_gen;
                                 if let Some((library, index)) =
-                                    self.library.as_ref().zip(self.selected)
+                                    self.selected_library().zip(self.selected)
                                 {
                                     if let Ok(mut context) = Self::item_context(library, index) {
                                         if let Some(previous) =
@@ -1569,6 +1961,18 @@ impl Studio {
                     }
                     Err(e) => self.errors.push(e),
                 },
+                Event::Export { generation, result } if generation == self.project_gen => {
+                    self.working_project = false;
+                    match result {
+                        Ok(receipt) => {
+                            self.status = format!("Exported and verified {} Tray files", receipt.file_count);
+                        }
+                        Err(error) => {
+                            self.status = "Tray export stopped. Your project is unchanged.".into();
+                            self.errors.push(error);
+                        }
+                    }
+                }
                 Event::Project {
                     generation,
                     recovery,
@@ -1702,24 +2106,33 @@ impl Studio {
                     }
                     match result {
                         Ok((draft, recovery, colors)) => {
-                            let active =
-                                self.draft.as_ref().and_then(|d| d.slots().ok()).and_then(
-                                    |slots| self.slot.and_then(|i| slots.get(i).cloned()),
-                                );
+                            if self.workspace.in_room.is_some(){
+                                if let Err(error) = self.workspace.store_room_edit(&draft){
+                                    self.status = "Previous draft retained".into();
+                                    self.errors.push(error);
+                                    continue;
+                                }
+                            }else if recovery.is_none(){
+                                self.errors.push("No verified recovery for this edit. Keeping the prior draft.".into());
+                                continue;
+                            }
+                            let active = self.draft.as_ref()
+                                .and_then(|d| self.slot.and_then(|i| d.slot_at(i)));
                             self.slot = active.and_then(|old| {
-                                draft.slots().ok().and_then(|slots| {
-                                    slots.iter().position(|slot| {
-                                        slot.sim_id == old.sim_id
-                                            && slot.occult_form_index == old.occult_form_index
-                                            && slot.outfit_id == old.outfit_id
-                                            && slot.outfit_index == old.outfit_index
-                                            && slot.part_index == old.part_index
-                                    })
+                                draft.slot_view().position(|slot| {
+                                    slot.sim_id == old.sim_id
+                                        && slot.sim_index == old.sim_index
+                                        && slot.occult_form_index == old.occult_form_index
+                                        && slot.outfit_id == old.outfit_id
+                                        && slot.outfit_index == old.outfit_index
+                                        && slot.category == old.category
+                                        && slot.part_index == old.part_index
+                                        && slot.body_type == old.body_type
                                 })
                             });
                             self.native_colors = colors;
                             self.draft = Some(draft);
-                            self.recovery_location = Some(recovery.remember(
+                            self.recovery_location = recovery.map(|recovery| recovery.remember(
                                 &mut self.session.state,
                                 self.startup.data_paths.portable,
                             ));
@@ -1728,6 +2141,9 @@ impl Studio {
                         }
                         Err(error) => {
                             self.status = "Edit was not applied".into();
+                            if self.closing {
+                                self.session.error = Some(format!("Edit recovery failed; the prior draft is preserved. {error}"));
+                            }
                             self.errors.push(error);
                         }
                     }
@@ -1737,6 +2153,8 @@ impl Studio {
         }
     }
     fn clear_scene(&mut self) {
+        self.presented_character = None;
+        self.pending_character_color = None;
         self.preview_fully_transparent = None;
         self.colors.active = None;
         let _ = self.viewport.set_parts(Vec::new());
@@ -1752,6 +2170,7 @@ impl Studio {
     }
     fn show_sim(&mut self) {
         self.session.restore_whole_sim = None;
+        self.cas_panel_open = false;
         self.whole_sim = true;
         self.preview_cancel.store(true, Ordering::Relaxed);
         self.preview_gen += 1;
@@ -1765,7 +2184,6 @@ impl Studio {
             || self.session.loading
             || self.session.restore_pending
             || self.working_project
-            || self.scanning
         {
             return;
         }
@@ -1775,14 +2193,15 @@ impl Studio {
         let Some(draft) = self.draft.as_ref() else {
             return;
         };
-        let slot = draft
-            .slots()
-            .ok()
-            .and_then(|slots| self.slot.and_then(|i| slots.get(i).cloned()));
-        let sim_id = slot.as_ref().map(|s| s.sim_id);
-        let form = slot.as_ref().and_then(|s| s.occult_form_index);
-        let outfit = slot.as_ref().map(|s| s.outfit_index);
-        let preview_color = slot.as_ref().and_then(|slot| {
+        // Pending roots are already the user's requested scope. The independent
+        // native catalog validates that scope without waiting for browse rows.
+        let source_roots = if self.scanning { &self.pending_scan_roots }
+            else { &self.session.state.roots };
+        let slot = self.slot.and_then(|i| draft.slot_at(i));
+        let sim_id = slot.map(|s| s.sim_id);
+        let form = slot.and_then(|s| s.occult_form_index);
+        let outfit = slot.map(|s| s.outfit_index);
+        let preview_color = slot.and_then(|slot| {
             let item = self
                 .library
                 .as_ref()
@@ -1819,7 +2238,7 @@ impl Studio {
                 && old.form == form
                 && old.outfit_index == outfit
                 && old.game_root == root
-                && old.roots == self.session.state.roots
+                && old.roots == *source_roots
                 && old.diagnostic_packages == self.startup.character_assets
                 && old.preview_color == preview_color
         }) {
@@ -1831,7 +2250,7 @@ impl Studio {
             form,
             outfit,
             root,
-            self.session.state.roots.clone(),
+            source_roots.clone(),
             self.startup.character_assets.clone(),
             preview_color,
         ) {
@@ -1839,7 +2258,8 @@ impl Studio {
                 if let Some(value) = self.session.state.extra.get("character_source_context") {
                     match serde_json::from_value::<CharacterContext>(value.clone()) {
                         Ok(saved)
-                            if saved.identity.native_sha256 == request.identity.native_sha256
+                            if saved.identity.revision == request.identity.revision
+                                && saved.identity.native_sha256 == request.identity.native_sha256
                                 && saved.identity.sim_id == request.identity.sim_id
                                 && saved.identity.form == request.identity.form
                                 && saved.identity.outfit_index == request.identity.outfit_index
@@ -1858,16 +2278,115 @@ impl Studio {
                         }
                     }
                 }
+                // Only a changed preview for the same exact native appearance
+                // can retain the current frame. A different Sim/outfit/source
+                // never inherits another character's visible scene.
+                let color_only = self.presented_character.as_ref().is_some_and(|old| {
+                    old.sim_id == request.identity.sim_id
+                        && old.native_sha256 == request.identity.native_sha256
+                        && old.revision == request.identity.revision
+                        && old.form == request.identity.form
+                        && old.outfit_index == request.identity.outfit_index
+                        && old.game_root == request.identity.game_root
+                        && old.roots == request.identity.roots
+                        && old.diagnostic_packages == request.identity.diagnostic_packages
+                });
+                if color_only {
+                    let now = Instant::now();
+                    match &self.pending_character_color {
+                        Some((value,since)) if value == &request.identity.preview_color => {
+                            let debounce = Duration::from_millis(100);
+                            if now.duration_since(*since) < debounce {
+                                ctx.request_repaint_after(debounce - now.duration_since(*since));
+                                return;
+                            }
+                        }
+                        _ => {
+                            self.pending_character_color = Some((request.identity.preview_color.clone(),now));
+                            ctx.request_repaint_after(Duration::from_millis(100));
+                            return;
+                        }
+                    }
+                }
+                self.pending_character_color = None;
                 self.preview_cancel.store(true, Ordering::Relaxed);
                 self.preview_gen += 1;
                 self.preparing = false;
-                self.clear_scene();
+                if !color_only {
+                    self.clear_scene();
+                } else {
+                    // The last pinned result stays visible while the new
+                    // per-slot atlas is prepared; it is never labelled final.
+                    self.character.status = "Updating this slot’s color preview…".into();
+                }
                 self.character.load(request, ctx);
             }
             Err(error) => {
                 self.errors.push(error);
                 self.whole_sim = false;
             }
+        }
+    }
+    /// Drives the same selected-slot and native viewport path as the editor.
+    /// Completion requires a later rendered frame of the accepted identity.
+    fn advance_switch_probe(&mut self, ctx: &egui::Context) {
+        if self.switch_probe.finished() || self.working_project || self.session.loading
+            || self.session.restore_pending || self.scanning { return; }
+        let Some(draft) = self.draft.as_ref() else { return; };
+        let Ok(slots) = draft.slots() else { return; };
+        if self.switch_probe.active.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            let failed = !self.character.loading && self.character.requested.is_some()
+                && self.character.receipt.is_none() && !self.errors.is_empty();
+            let timed_out = self.switch_probe.active.as_ref().is_some_and(|(_,at,_)|at.elapsed() > Duration::from_secs(90));
+            if failed || timed_out {
+                let (index,at,_) = self.switch_probe.active.take().unwrap();
+                let error = format!("Switch slot {index} failed: {} · {:?}",self.character.status,self.errors);
+                eprintln!("[external-cas-switch] {error}");
+                self.switch_probe.records.push(serde_json::json!({"slot_index":index,"error":error,
+                    "elapsed_ms":at.elapsed().as_secs_f64()*1000.,"requested":self.character.requested,
+                    "presented":self.presented_character}));
+                self.switch_probe.pending.clear();
+                self.errors.push(error);
+                return;
+            }
+        }
+        if let Some((index, started, ready_frame)) = self.switch_probe.active.as_mut() {
+            if self.character.loading { return; }
+            let Some(receipt) = self.character.receipt.as_ref() else { return; };
+            let Some(slot) = slots.get(*index) else { return; };
+            if self.presented_character.as_ref() != Some(&receipt.identity)
+                || receipt.identity.sim_id != slot.sim_id
+                || receipt.identity.form != slot.occult_form_index
+                || receipt.identity.outfit_index != Some(slot.outfit_index) { return; }
+            let marker = ready_frame.get_or_insert(self.viewport.rendered_frames);
+            if self.viewport.rendered_frames <= *marker {
+                ctx.request_repaint();
+                return;
+            }
+            self.switch_probe.records.push(serde_json::json!({
+                "slot_index":index,"input_to_presented_ms":started.elapsed().as_secs_f64()*1000.,
+                "identity":receipt.identity,"meshes":receipt.meshes,
+                "vertices":receipt.vertices,"triangles":receipt.triangles,
+                "source_pins_sha256":hash_string(&sha2::Sha256::digest(serde_json::to_vec(&receipt.source_pins).unwrap())),
+                "pose_palette_sha256":self.pose_palette_sha256,
+                "preparation_timings":receipt.preparation_timings,
+                "rendered_frame":self.viewport.rendered_frames
+            }));
+            eprintln!("[external-cas-switch] slot {index} presented in {:.3} ms; prepared cache {}",started.elapsed().as_secs_f64()*1000.,receipt.preparation_timings.prepared_cache_reused);
+            self.switch_probe.active = None;
+        }
+        if let Some(index) = self.switch_probe.pending.pop_front() {
+            if slots.get(index).is_none() {
+                self.errors.push(format!("Requested switch slot {index} is absent"));
+                self.switch_probe.pending.clear();
+                return;
+            }
+            self.slot = Some(index);
+            self.whole_sim = true;
+            eprintln!("[external-cas-switch] selecting slot {index}; Sim {} outfit {}",slots[index].sim_id,slots[index].outfit_index);
+            self.switch_probe.active = Some((index,Instant::now(),None));
+            ctx.request_repaint();
         }
     }
     fn poll_character(&mut self) {
@@ -1887,18 +2406,24 @@ impl Studio {
                         && self.startup.camera.is_none();
                     match self.viewport.set_parts(prepared.parts) {
                         Ok(()) => {
+                            self.first_character_frame.get_or_insert(self.viewport.rendered_frames);
+                            self.presented_character = Some(prepared.receipt.identity.clone());
+                            self.viewport.bind_editor_portrait_subject(&prepared.receipt.identity);
                             self.viewport.camera = if first_view {
                                 match self.room.default_source_camera(prepared.receipt.age,prepared.receipt.species) {
-                                    Ok(camera)=>camera,
+                                    Ok(camera)=>{self.sim_camera_initialized=true;camera},
                                     Err(error)=> {
-                                        self.room.issues.push(format!("Original camera context not applied: {error}"));
-                                        viewport::Camera::default()
+                                        if !self.room.loading {
+                                            self.room.issues.push(format!("Original camera context not applied: {error}"));
+                                            self.sim_camera_initialized=true;
+                                        }
+                                        camera
                                     }
                                 }
                             } else {
+                                self.sim_camera_initialized=true;
                                 camera
                             };
-                            self.sim_camera_initialized = true;
                             self.vertices = prepared.receipt.vertices;
                             self.triangles = prepared.receipt.triangles;
                             self.preview_elapsed = prepared.elapsed;
@@ -1949,7 +2474,7 @@ impl Studio {
                                         };
                                         self.startup.tick_provided = false;
                                         self.pose_last = None;
-                                        self.playing = !self.startup.exit_on_ready;
+                                        self.playing = !self.startup.exit_on_ready || self.startup.animate_idle;
                                     }
                                 }
                                 Err(error) => self.errors.push(error.to_string()),
@@ -1959,10 +2484,7 @@ impl Studio {
                                 "Native Sim {:016X}",
                                 prepared.receipt.identity.sim_id
                             ));
-                            self.status = format!(
-                                "Native Sim · {} meshes · skin and outfit layers · appearance qualification in progress",
-                                prepared.receipt.meshes
-                            );
+                            self.status = format!("Sim preview   ·   {} meshes",prepared.receipt.meshes);
                             self.character.status = self.status.clone();
                             // Whole-Sim has its own character_source_context
                             // snapshot. Keep the last verified Wardrobe receipt.
@@ -2008,7 +2530,7 @@ impl Studio {
                 .map(|receipt| receipt.source_pins.as_slice()),
         );
         let (library, generation, scan_generation, selection_generation, tx) = (
-            self.library.clone(),
+            self.selected_library().cloned(),
             self.project_gen,
             self.scan_gen,
             self.preview_gen,
@@ -2045,6 +2567,7 @@ impl Studio {
         });
     }
     fn bind_scene(&mut self) {
+        self.pose_globals.clear();
         self.playing = false;
         self.pose_last = None;
         self.skin_bound = false;
@@ -2089,6 +2612,7 @@ impl Studio {
                                 uv: vertex.uv,
                                 joints,
                                 weights: vertex.weights,
+                                tangent: vertex.tangent.filter(|t| t.iter().all(|x| x.is_finite())).unwrap_or_default(),
                             })
                         })
                         .collect::<Result<Vec<_>, String>>()
@@ -2140,6 +2664,7 @@ impl Studio {
         };
         match clip.sample_with_bind(rig,bind,self.tick,options).map_err(|e|e.to_string()).and_then(|pose| {
             self.viewport.set_palette(&pose.palette)?;
+            self.pose_globals = pose.global;
             use sha2::Digest;
             self.pose_palette_sha256=Some(format!("{:x}",sha2::Sha256::digest(bytemuck::cast_slice(&pose.palette))));
             self.pose_status=format!("{} bone components · {} events / {} IK slots retained · {} other tracks retained",pose.edited_channels,pose.ignored_events,pose.ignored_ik_slots,pose.skipped_channels.len());
@@ -2205,7 +2730,7 @@ impl Studio {
         if self.preparing || self.scene_name.is_none() {
             return;
         }
-        let Some((library, index)) = self.library.as_ref().zip(self.selected) else {
+        let Some((library, index)) = self.selected_library().cloned().zip(self.selected) else {
             return;
         };
         let item = &library.items[index];
@@ -2215,8 +2740,7 @@ impl Studio {
         let slot = self
             .draft
             .as_ref()
-            .and_then(|d| d.slots().ok())
-            .and_then(|slots| self.slot.and_then(|i| slots.get(i).cloned()));
+            .and_then(|d| self.slot.and_then(|i| d.slot_at(i).cloned()));
         let (native_target, base) =
             if let Some(slot) = slot.filter(|s| s.body_type == item.body_type) {
                 let key = library::SlotColorKey {
@@ -2352,10 +2876,14 @@ impl Studio {
             self.search_gen += 1;
             self.searching = true;
         }
-        if let Some(library) = self.library.clone() {
+        let paged=self.scanning&&self.browse.library.is_some();
+        if paged{self.browse.controls(ui,&self.query,self.body);}
+        let display_library=if paged{self.browse.library.clone()}else{self.library.clone()};
+        if let Some(library) = display_library {
             self.activate_item_colors(false);
-            let selected = self.selected.and_then(|i| library.items.get(i));
-            if !self.scanning && let Some(item) = selected {
+            let active_library = self.selected_library().cloned();
+            let selected = self.selected.and_then(|i| active_library.as_ref()?.items.get(i));
+            if let Some(item) = selected {
                 ui.collapsing("Selected item: source evidence", |ui| {
                     let evidence = item.indexed_appearance_evidence();
                     let preview = wardrobe_evidence::SelectedPreview::from_view(
@@ -2375,7 +2903,7 @@ impl Studio {
             let metadata = selected.and_then(|item| item.color_sliders);
             if self.colors.show(
                 ui,
-                !self.scanning && !self.preparing,
+                (!self.scanning||self.selected_library.is_some()) && !self.preparing,
                 metadata,
                 self.preview_fully_transparent,
             ) {
@@ -2389,10 +2917,9 @@ impl Studio {
             if let Some(slot) = self
                 .draft
                 .as_ref()
-                .and_then(|d| d.slots().ok())
-                .and_then(|slots| self.slot.and_then(|i| slots.get(i).cloned()))
+                .and_then(|d| self.slot.and_then(|i| d.slot_at(i).cloned()))
             {
-                let item = self.selected.and_then(|i| library.items.get(i));
+                let item = self.selected.and_then(|i| active_library.as_ref().and_then(|library|library.items.get(i)));
                 if item.is_some_and(|i| {
                     i.key.instance_id == slot.part_id && i.body_type == slot.body_type
                 }) {
@@ -2414,7 +2941,7 @@ impl Studio {
                     let enabled = !self.working_project
                         && !self.character.loading
                         && !self.preparing
-                        && !self.scanning
+                        && (!self.scanning||self.selected_library.is_some())
                         && !conflict
                         && expected.is_some()
                         && current.is_some()
@@ -2441,20 +2968,27 @@ impl Studio {
             ui.label(
                 egui::RichText::new(format!(
                     "{} results · {} unsupported",
-                    self.rows.len(),
+                    if paged{library.items.len()}else{self.rows.len()},
                     library.unsupported.len()
                 ))
                 .weak(),
             );
+            let highlighted=active_library.as_ref().and_then(|active|{
+                let item=active.items.get(self.selected?)?;
+                if !Arc::ptr_eq(&active.catalog,&library.catalog){return None;}
+                library.find_item(item.source,item.key,item.payload_sha256)
+            });
+            let groups=if paged{&self.browse.groups}else{&self.gallery_groups};
             let selected = self.gallery.show(
                 ui,
-                library,
-                &self.gallery_groups,
-                self.selected,
-                !self.scanning,
+                library.clone(),
+                groups,
+                highlighted,
+                !self.scanning||paged,
             );
+            if paged{self.browse.note_drawn(self.viewport.rendered_frames);}
             if let Some(index) = selected {
-                self.select(index);
+                self.select_in_library(library,index,None);
             }
         } else if !self.scanning {
             ui.add_space(24.);
@@ -2510,8 +3044,43 @@ impl Studio {
             }
         }
     }
+    fn export_to_folder(&mut self, path: PathBuf) {
+        if self.working_project {
+            return;
+        }
+        let (Some(draft), Some(project)) = (&self.draft, &self.project) else { return; };
+        let snapshot = self.recovery_location.clone().unwrap_or_else(|| project.directory.clone());
+        let revision = draft.revision();
+        let files = draft.documents().iter().map(|doc| {
+            (doc.filename.clone(), doc.sha256.clone())
+        }).collect::<Vec<_>>();
+        let tx = self.tx.clone();
+        self.project_gen += 1;
+        let generation = self.project_gen;
+        self.working_project = true;
+        self.status = "Verifying Tray files for export…".into();
+        let launched = std::thread::Builder::new().name("tray-export".into()).spawn(move || {
+            let result = (|| -> Result<_, String> {
+                let current = external_cas_tray::reopen_project(&snapshot).map_err(|e| e.to_string())?;
+                let saved_revision = current.manifest.draft.as_ref().map_or(0, |d| d.revision);
+                if saved_revision != revision || files.len() != current.documents.len()
+                    || !current.documents.iter().zip(&files)
+                        .all(|(doc,(name,hash))| doc.filename == *name && doc.sha256 == *hash)
+                {
+                    return Err("The saved revision differs from the editor. Reopen it before exporting.".into());
+                }
+                external_cas_tray::export_native(&current, &path).map_err(|e| e.to_string())
+            })();
+            let _ = tx.send(Event::Export {generation, result});
+        });
+        if let Err(error) = launched {
+            self.working_project = false;
+            self.errors.push(format!("Could not start the export worker. {error}"));
+        }
+    }
     fn project_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Your project");
+        if ui.button("Open Sims & history    F6").clicked(){hub::resume(self)}
         if self.draft.is_some()
             && ui
                 .add_enabled(!self.character.loading, egui::Button::new("View full Sim"))
@@ -2547,6 +3116,12 @@ impl Studio {
         if self.working_project {
             ui.spinner();
         }
+        if self.project.is_some() && self.draft.is_some() && ui.add_enabled(!self.working_project,
+            egui::Button::new("Export Tray files…")).on_hover_text(
+                "Write a new folder with only the verified household files. Existing portraits are preserved.").clicked()
+            && let Some(path) = rfd::FileDialog::new().set_title("Name a new export folder outside the game").save_file() {
+            self.export_to_folder(path);
+        }
         if let Some(path) = &self.recovery_location {
             ui.label("Latest recovery revision verified");
             ui.label(egui::RichText::new(path.display().to_string()).small());
@@ -2580,6 +3155,7 @@ impl Studio {
             ui.label("Native household editing and game acceptance remain under development.");
         }
         let mut change = None;
+        let active_library=self.selected_library().cloned();
         if let Some(draft) = &mut self.draft {
             ui.separator();
             ui.strong(format!("Draft revision {}", draft.revision()));
@@ -2603,57 +3179,56 @@ impl Studio {
                     change = Some(library::DraftChange::Redo);
                 }
             });
-            match draft.slots() {
-                Ok(slots) => {
-                    egui::ScrollArea::vertical()
-                        .max_height(260.)
-                        .show(ui, |ui| {
-                            for (i, slot) in slots.iter().enumerate() {
-                                ui.selectable_value(
-                                    &mut self.slot,
-                                    Some(i),
-                                    format!(
-                                        "Sim {} · outfit {} · {}\n{:016X}",
-                                        slot.sim_index + 1,
-                                        slot.outfit_index + 1,
-                                        library::body_label(slot.body_type),
-                                        slot.part_id
-                                    ),
-                                );
-                            }
+            let previous_slot = self.slot;
+            let total = draft.slot_view().len();
+            ui.label(format!("{total} outfit parts"));
+            egui::ScrollArea::vertical()
+                .id_salt("project-slots")
+                .max_height(258.)
+                .show_rows(ui, 44., total, |ui, visible| {
+                    for i in visible {
+                        let Some(slot) = draft.slot_at(i) else { continue; };
+                        let form = slot.occult_form_index.map_or_else(
+                            || "Base".to_owned(), |n| format!("Occult form {}", n + 1));
+                        let caption = format!(
+                            "Sim {} · {form} · Outfit {}\n{} · Slot {}",
+                            slot.sim_index + 1, slot.outfit_index + 1,
+                            library::body_label(slot.body_type), slot.part_index + 1);
+                        ui.push_id(i, |ui| {
+                            ui.selectable_value(&mut self.slot, Some(i), caption)
+                                .on_hover_text(format!("Outfit {} · category {}\nPart {:016X}",
+                                    slot.outfit_id, slot.category, slot.part_id));
                         });
-                    if let (Some(slot), Some(item)) = (
-                        self.slot.and_then(|i| slots.get(i)),
-                        self.library
-                            .as_ref()
-                            .and_then(|l| self.selected.and_then(|i| l.items.get(i))),
-                    ) {
-                        ui.label(format!("Selected wardrobe item: {}", item.name));
-                        if ui
-                            .add_enabled(
-                                !self.working_project
-                                    && !self.scanning
-                                    && !self.preparing
-                                    && self.scene_generation == self.preview_gen
-                                    && self.scene_name.is_some()
-                                    && slot.body_type == item.body_type,
-                                egui::Button::new("Apply item to draft slot"),
-                            )
-                            .clicked()
-                        {
-                            if let Some(index) = self.selected {
-                                change = Some(library::DraftChange::Apply {
-                                    index,
-                                    slot: slot.clone(),
-                                });
-                            }
-                        }
-                        ui.label(egui::RichText::new("Body slot checked. Sim eligibility, game load order and native acceptance remain unverified.").small());
+                    }
+                });
+            if self.slot != previous_slot {
+                self.session.dirty_at = self.session.worker.as_ref().map(|_| Instant::now());
+            }
+            if let (Some(slot), Some(item)) = (
+                self.slot.and_then(|i| draft.slot_at(i)),
+                active_library.as_ref().and_then(|l| self.selected.and_then(|i| l.items.get(i))),
+            ) {
+                ui.label(format!("Selected wardrobe item: {}", item.name));
+                if ui
+                    .add_enabled(
+                        !self.working_project
+                            && (!self.scanning||self.selected_library.is_some())
+                            && !self.preparing
+                            && self.scene_generation == self.preview_gen
+                            && self.scene_name.is_some()
+                            && slot.body_type == item.body_type,
+                        egui::Button::new("Apply item to draft slot"),
+                    )
+                    .clicked()
+                {
+                    if let Some(index) = self.selected {
+                        change = Some(library::DraftChange::Apply {
+                            index,
+                            slot: slot.clone(),
+                        });
                     }
                 }
-                Err(e) => {
-                    ui.label(e.to_string());
-                }
+                ui.label(egui::RichText::new("Body slot checked. Sim eligibility, game load order and native acceptance remain unverified.").small());
             }
             if ui
                 .add_enabled(
@@ -2776,54 +3351,39 @@ impl Studio {
             }
         }
     }
+    fn diagnostic_pending(&self) -> Vec<&'static str> {
+        let mut stages = Vec::new();
+        for (pending, name) in [
+            (!self.ready, "initial_ready"), (!self.workspace.ready(), "workspace"),
+            (!self.switch_probe.finished(), "switch_probe"), (self.ui_assets.is_loading(), "installed_ui"),
+            (self.source_ui.as_ref().is_some_and(|s| !s.capture_ready()), "source_ui_capture_ready"),
+            (self.room.loading, "room"), (self.character.loading, "character"),
+            (!self.profile.finished(self.startup.profile_frames), "profile_frames"),
+            (self.searching, "search"), (self.query_changed.is_some(), "query_debounce"),
+            (self.gallery.pending, "gallery"), (self.preparing, "item_preparation"),
+            (self.scanning, "discovery"), (self.working_project, "project_io"),
+            (self.rig_loading, "rig"), (self.clip_loading, "clip"),
+            (self.session.loading, "session_load"), (self.session.restore_pending, "session_restore"),
+            (self.session.saving, "session_save"),
+            (self.capture_requested && self.diagnostic_capture.is_none(), "screenshot"),
+        ] { if pending { stages.push(name); } }
+        stages
+    }
     fn capture_and_report(&mut self, ctx: &egui::Context) {
-        if self.ready
-            && !self.ui_assets.is_loading()
-            && self.source_ui.as_ref().is_none_or(|s| s.capture_ready())
-            && !self.room.loading
-            && !self.character.loading
-            && self.profile.finished(self.startup.profile_frames)
-            && !self.searching
-            && self.query_changed.is_none()
-            && !self.gallery.pending
-            && !self.preparing
-            && !self.scanning
-            && !self.working_project
-            && !self.rig_loading
-            && !self.clip_loading
-            && !self.session.loading
-            && !self.session.restore_pending
-            && !self.report_written
-        {
-            if self.startup.exit_on_ready && self.session.worker.is_some() {
-                self.save_session(true);
-                if self.session.saving {
-                    return;
-                }
-            }
-            if self.startup.capture.is_some() && !self.capture_requested {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-                self.capture_requested = true;
-                ctx.request_repaint();
-                return;
-            }
-            let mut capture = self
-                .startup
-                .capture
-                .is_none()
-                .then(|| serde_json::json!({"status":"not_requested"}));
-            let events = ctx.input(|i| i.events.clone());
-            for event in events {
+        if self.report_written { return; }
+        // Screenshot events last one frame. Keep their result even if another
+        // preparation gate changes on the frame that delivers the image.
+        if self.capture_requested && self.diagnostic_capture.is_none() {
+            for event in ctx.input(|i| i.events.clone()) {
                 if let egui::Event::Screenshot { image, .. } = event {
                     if let Some(path) = &self.startup.capture {
-                        let bytes: Vec<u8> =
-                            image.pixels.iter().flat_map(|p| p.to_array()).collect();
+                        let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
                         use external_cas_material::viewport_capture::{CaptureError, write_new_capture};
                         let outcome = u32::try_from(image.size[0])
                             .and_then(|width| u32::try_from(image.size[1]).map(|height| (width, height)))
                             .map_err(|_| CaptureError::InvalidPixels)
                             .and_then(|(width, height)| write_new_capture(path, &bytes, width, height));
-                        capture = Some(match outcome {
+                        self.diagnostic_capture = Some(match outcome {
                             Ok(frame) => serde_json::json!({"status":"saved", "width":frame.width, "height":frame.height}),
                             Err(e) => {
                                 self.errors.push(format!("Diagnostic capture was not saved: {e}"));
@@ -2834,13 +3394,72 @@ impl Studio {
                     }
                 }
             }
-            let Some(capture) = capture else {
-                ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        let pending = self.diagnostic_pending();
+        let workspace = self.workspace.report();
+        let terminal = !self.errors.is_empty() || self.session.error.is_some()
+            || self.source_ui.as_ref().is_some_and(|s| s.error.is_some())
+            || workspace["issues"].as_array().is_some_and(|issues| !issues.is_empty());
+        let limit = startup_diagnostics::timeout(self.startup.hidden, self.startup.exit_on_ready,
+                                                self.startup.diagnostic_timeout_ms);
+        let capture_elapsed = self.capture_requested_at.filter(|_| self.diagnostic_capture.is_none()).map(|at| at.elapsed());
+        let failure = self.startup.exit_on_ready.then(|| startup_diagnostics::failure(
+            self.started.elapsed(), limit, terminal, capture_elapsed)).flatten();
+        if self.startup.exit_on_ready {
+            if let Some(wake) = startup_diagnostics::wake_after(self.started.elapsed(), limit, capture_elapsed) {
+                ctx.request_repaint_after(wake);
+            }
+        }
+        if startup_diagnostics::report_due(&pending, failure) {
+            if let Some(reason) = failure { self.errors.push(format!("Diagnostic terminated: {reason}")); }
+            if failure.is_none() && self.startup.wait_prepared_cache && self.character.receipt.as_ref()
+                .is_some_and(|receipt| !receipt.preparation_timings.prepared_disk_reused) {
+                match self.character.prepared_disk_status() {
+                    Some(status) if status.phase=="complete" => {},
+                    Some(status) if matches!(status.phase.as_str(),""|"encoding"|"writing") => {
+                        let ready_ms=self.initial_ready_ms.unwrap_or(self.started.elapsed().as_secs_f64()*1000.);
+                        if self.started.elapsed().as_secs_f64()*1000.-ready_ms < 30_000. {
+                            ctx.request_repaint_after(Duration::from_millis(20));
+                            return;
+                        }
+                        self.errors.push("Prepared-scene publication did not finish within the diagnostic wait".into());
+                    },
+                    Some(status)=>self.errors.push(format!("Prepared-scene publication was unavailable: {}",status.issue.unwrap_or(status.phase))),
+                    None=>self.errors.push("Prepared-scene publication was not available for the requested diagnostic".into()),
+                }
+                self.startup.wait_prepared_cache=false;
+            }
+            if failure.is_none() && self.startup.exit_on_ready && self.session.worker.is_some() {
+                self.save_session(true);
+                if self.session.saving {
+                    return;
+                }
+            }
+            if failure.is_none() && self.startup.capture.is_some() && !self.capture_requested {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                self.capture_requested = true;
+                self.capture_requested_at = Some(Instant::now());
+                ctx.request_repaint();
                 return;
-            };
+            }
+            let capture = if failure.is_some() {
+                self.diagnostic_capture.clone().unwrap_or_else(|| if self.startup.capture.is_some() {
+                    serde_json::json!({"status":"not_saved","reason":failure,"requested":self.capture_requested})
+                } else { serde_json::json!({"status":"not_requested"}) })
+            } else if self.startup.capture.is_none() {
+                serde_json::json!({"status":"not_requested"})
+            } else if let Some(capture) = self.diagnostic_capture.clone() { capture }
+            else { return; };
             let adapter = self.viewport.adapter_info();
-            let report = serde_json::json!({"application":"External CAS","native_ui":"eframe + wgpu","gpu_adapter":{"name":adapter.name,"backend":format!("{:?}",adapter.backend)},"renderer":"Rust GPU diffuse cutout bind-geometry preview","end_to_end_accepted":false,"ready_after_ms":self.started.elapsed().as_secs_f64()*1000.,"packages":self.library.as_ref().map(|l|l.catalog.packages.len()),"items":self.library.as_ref().map(|l|l.items.len()),"unsupported_items":self.library.as_ref().map(|l|l.unsupported.len()),"discovery_ms":self.library.as_ref().map(|l|l.elapsed.as_secs_f64()*1000.),"cache_hits":self.library.as_ref().map(|l|l.cache_hits),"cache_misses":self.library.as_ref().map(|l|l.cache_misses),"cache_issues":self.library.as_ref().map(|l|l.cache_issues.len()),"preview_ms":self.preview_elapsed.as_secs_f64()*1000.,"vertices":self.vertices,"triangles":self.triangles,"rendered_frames":self.viewport.rendered_frames,"status":self.status,"warnings":self.warnings,"errors":self.errors,"pose_status":self.pose_status,"pose_tick":self.tick,"pose_palette_sha256":self.pose_palette_sha256,"rig_bones":self.rig.as_ref().map(|r|r.bones.len()),"project_native_files":self.project.as_ref().map(|p|p.documents.len()),"draft_slots":self.draft.as_ref().and_then(|d|d.slots().ok()).map(|s|s.len()),"draft_revision":self.draft.as_ref().map(|d|d.revision()),"recovery_revision_loaded":self.project.as_ref().zip(self.recovery_location.as_ref()).is_some_and(|(p,path)|same_provider_path(&p.directory,path)),"session_enabled":self.session.worker.is_some(),"session_restored":self.session.restored,"session_saved":self.session.snapshot.is_some(),"session_error":self.session.error,"camera":{"yaw":self.viewport.camera.yaw,"pitch":self.viewport.camera.pitch,"distance":self.viewport.camera.distance,"target":self.viewport.camera.target},"ui_tab":self.tab.name()});
+            let report = serde_json::json!({"application":"External CAS","native_ui":"eframe + wgpu","gpu_adapter":{"name":adapter.name,"backend":format!("{:?}",adapter.backend)},"renderer":"Rust GPU diffuse cutout bind-geometry preview","end_to_end_accepted":false,"ready_after_ms":self.started.elapsed().as_secs_f64()*1000.,"packages":self.library.as_ref().map(|l|l.catalog.packages.len()),"items":self.library.as_ref().map(|l|l.items.len()),"unsupported_items":self.library.as_ref().map(|l|l.unsupported.len()),"discovery_ms":self.library.as_ref().map(|l|l.elapsed.as_secs_f64()*1000.),"cache_hits":self.library.as_ref().map(|l|l.cache_hits),"cache_misses":self.library.as_ref().map(|l|l.cache_misses),"cache_issues":self.library.as_ref().map(|l|l.cache_issues.len()),"preview_ms":self.preview_elapsed.as_secs_f64()*1000.,"vertices":self.vertices,"triangles":self.triangles,"rendered_frames":self.viewport.rendered_frames,"status":self.status,"warnings":self.warnings,"errors":self.errors,"pose_status":self.pose_status,"pose_tick":self.tick,"pose_palette_sha256":self.pose_palette_sha256,"rig_bones":self.rig.as_ref().map(|r|r.bones.len()),"project_native_files":self.project.as_ref().map(|p|p.documents.len()),"draft_slots":self.draft.as_ref().map(|d|d.slot_view().len()),"draft_revision":self.draft.as_ref().map(|d|d.revision()),"recovery_revision_loaded":self.project.as_ref().zip(self.recovery_location.as_ref()).is_some_and(|(p,path)|same_provider_path(&p.directory,path)),"session_enabled":self.session.worker.is_some(),"session_restored":self.session.restored,"session_saved":self.session.snapshot.is_some(),"session_error":self.session.error,"session_last_save_elapsed_ms":self.session.last_save_elapsed_ms,"model_yaw":self.viewport.model_yaw,"framing_offset":self.viewport.framing_offset,"playing":self.playing,"camera":{"yaw":self.viewport.camera.yaw,"pitch":self.viewport.camera.pitch,"distance":self.viewport.camera.distance,"target":self.viewport.camera.target},"ui_tab":self.tab.name()});
             let mut report = report;
+            report["workspace"] = workspace;
+            report["diagnostic"] = serde_json::json!({"outcome":if failure.is_some(){"failed"}else{"completed"},
+                "failure":failure,"blocked_stages":pending,"deadline_ms":limit.map(|d|d.as_millis()),
+                "capture_requested":self.capture_requested,"profile_frames_requested":self.startup.profile_frames,
+                "profile_frames_completed":self.profile.frames()});
+            if failure.is_some() { report["ready_after_ms"] = serde_json::Value::Null; }
+            report["editor_floor_shadow_active"]=serde_json::json!(self.viewport.editor_floor_shadow_active());
             report["capture"] = capture;
             report["profile"] = self.profile.report();
             report["query"] = serde_json::json!(self.query);
@@ -2849,6 +3468,8 @@ impl Studio {
                 serde_json::json!(self.library.as_ref().map(|library| &library.cache_stats));
             report["search_indexed"] = serde_json::json!(self.search_cache_used);
             report["initial_ready_ms"] = serde_json::json!(self.initial_ready_ms);
+            report["native_first_presented_ms"] = serde_json::json!(self.native_first_presented_ms);
+            report["native_first_presented_during_browse"] = serde_json::json!(self.native_first_presented_during_browse);
             report["query_to_results_ui_submission_ms"] =
                 serde_json::json!(self.search_first_frame_ms);
             report["query_to_visible_thumbnails_ready_ms"] =
@@ -2857,13 +3478,13 @@ impl Studio {
             report["thumbnail_loads"] = serde_json::json!(self.gallery.loaded);
             report["thumbnail_unavailable"] = serde_json::json!(self.gallery.unavailable);
             report["thumbnail_last_batch_ms"] = serde_json::json!(self.gallery.batch_ms);
+            report["paged_browse"]=self.browse.report();
             report["preview_color_shift"] =
                 serde_json::json!(self.colors.value().map(|v| format!("{:016X}", v.0)));
             let target = self
                 .draft
                 .as_ref()
-                .and_then(|d| d.slots().ok())
-                .and_then(|slots| self.slot.and_then(|i| slots.get(i).cloned()));
+                .and_then(|d| self.slot.and_then(|i| d.slot_at(i).cloned()));
             let native_color = target.as_ref().and_then(|slot| {
                 self.native_colors.values.get(&library::SlotColorKey {
                     sim_id: slot.sim_id,
@@ -2878,6 +3499,7 @@ impl Studio {
             report["native_color_shift"] =
                 serde_json::json!(native_color.copied().flatten().map(|v| format!("{v:016X}")));
             report["installed_ui_status"] = serde_json::json!(self.ui_assets.status);
+            report["requested_original_movie_overrides"]=serde_json::json!(self.startup.movie_overrides);
             report["source_ui_runtime"] = self
                 .source_ui
                 .as_ref()
@@ -2895,6 +3517,9 @@ impl Studio {
             report["installed_cas_active_lighting"] = serde_json::json!(self.room.active_lighting);
             report["source_cas_camera"] = serde_json::json!({
                 "source_orbital_and_fov_equations":self.viewport.camera.source_cas,
+                "area":self.viewport.source_area,
+                "diagnostic_area_requested":self.startup.diagnostic_area,
+                "area_pan_active":self.viewport.camera.source_cas && self.viewport.source_area.is_some(),
                 "fov_degrees":self.viewport.camera.fov_degrees,
                 "source_fov_semantics":"horizontal at4:3 reference aspect",
                 "explicit_preview_clips":[0.01,200.],
@@ -2904,6 +3529,16 @@ impl Studio {
                 "complete_camera_behavior_qualified":false
             });
             report["native_room_issues"] = serde_json::json!(self.room.issues);
+            if let Some(scene) = &self.room.source {
+                report["room_selection"] = serde_json::json!({
+                    "request": &self.room.selection,
+                    "game_version": scene.game_version,
+                    "selected_mod_resources": self.room.selection.provider_count(scene),
+                    "configured_mod_scope": self.room.selection.root.is_some(),
+                    "config_pins": &scene.config_pins,
+                    "decisions": &scene.provider_decisions
+                });
+            }
             report["native_room_meshes"] =
                 serde_json::json!(self.room.source.as_ref().map(|s| s.meshes.len()));
             report["native_room_texture_pins"] = serde_json::json!(
@@ -2914,38 +3549,36 @@ impl Studio {
                     .collect::<Vec<_>>())
             );
             report["installed_ui_issues"] = serde_json::json!(self.ui_assets.issues);
+            report["native_room_timings"] = serde_json::json!(self.room.timings);
+            report["native_source_catalog"] = serde_json::json!(self.character.source_catalog_status());
+            report["native_prepared_cache"] = serde_json::json!(self.character.prepared_cache_status());
+            report["native_prepared_disk"] = serde_json::json!(self.character.prepared_disk_status());
+            report["combined_tuning_cache"] = serde_json::json!(external_cas_character::combined_tuning_cache_stats());
+            report["character_switch_sequence"] = serde_json::json!(self.switch_probe.records);
             report["installed_ui_source_pins"] = serde_json::json!(self.ui_assets.pins);
+            let failed = failure.is_some() || !self.errors.is_empty()
+                || self.source_ui.as_ref().is_some_and(|s| s.failed())
+                || (self.startup.game_root.is_some() && self.room.source.is_none())
+                || (self.startup.sim_view && self.character.receipt.is_none())
+                || ((self.startup.source_ui_root.is_none() && self.startup.ui_assets.is_some() || self.ui_restore_required)
+                    && self.ui_assets.provider.is_none())
+                || self.session.error.is_some()
+                || (self.startup.selection_requested && self.vertices == 0)
+                || (self.startup.pose_requested && !self.pose_reset && self.pose_palette_sha256.is_none());
+            report["diagnostic"]["outcome"] = serde_json::json!(if failed {"failed"} else {"completed"});
             if let Some(path) = &self.startup.report {
                 let result = (|| -> std::io::Result<()> {
-                    use std::io::Write;
-                    let mut file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(path)?;
-                    file.write_all(serde_json::to_string_pretty(&report)?.as_bytes())?;
-                    file.sync_all()
+                    startup_diagnostics::write_report(path, &serde_json::to_vec_pretty(&report)?)
                 })();
                 if let Err(e) = result {
+                    eprintln!("Could not write diagnostic report: {e}");
                     self.errors
                         .push(format!("Could not write diagnostic report: {e}"));
                 }
             }
             self.report_written = true;
             if self.startup.exit_on_ready {
-                self.diagnostic_failed.store(
-                    !self.errors.is_empty()
-                        || self.source_ui.as_ref().is_some_and(|s| s.failed())
-                        || (self.startup.game_root.is_some() && self.room.source.is_none())
-                        || (self.startup.sim_view && self.character.receipt.is_none())
-                        || ((self.startup.ui_assets.is_some() || self.ui_restore_required)
-                            && self.ui_assets.provider.is_none())
-                        || self.session.error.is_some()
-                        || (self.startup.selection_requested && self.vertices == 0)
-                        || (self.startup.pose_requested
-                            && !self.pose_reset
-                            && self.pose_palette_sha256.is_none()),
-                    Ordering::Relaxed,
-                );
+                self.diagnostic_failed.store(failed || !self.errors.is_empty(), Ordering::Relaxed);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -2954,6 +3587,38 @@ impl Studio {
 impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame_started = Instant::now();
+        let startup_before = self.startup.exit_on_ready.then(|| self.diagnostic_pending());
+        if self.startup.hidden && ui.ctx().cumulative_frame_nr() < 3 {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ui.ctx().request_repaint();
+        }
+        self.handle_close(ui.ctx());
+        if self.closing {
+            self.drain_session(ui.ctx());
+            self.drain(ui.ctx());
+            self.handle_close(ui.ctx());
+            if !self.allow_close {
+                ui.label("Saving verified recovery…");
+                if let Some(error) = self.session.error.clone() {
+                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    if ui.button("Return to editor").clicked() {
+                        self.closing = false;
+                        self.close_started_at = None;
+                        self.startup.close_after_ms = None;
+                        self.session.error = None;
+                    }
+                    if ui.button("Retry context save").clicked() {
+                        self.session.error = None;
+                    }
+                    if ui.button("Close keeping prior session").clicked() {
+                        self.allow_close = true;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(16));
+            }
+            return;
+        }
         if self.profile.running(self.startup.profile_frames) && self.startup.profile_scroll {
             self.gallery.profile_scroll(self.profile.frames());
         }
@@ -2965,12 +3630,23 @@ impl eframe::App for Studio {
         self.drain_session(ui.ctx());
         {
             let root = self.startup.game_root.clone().or_else(|| {
-                self.ui_assets
-                    .provider
-                    .as_ref()
+                self.startup.ui_assets.as_ref().or(self.ui_assets.provider.as_ref())
                     .and_then(|path| room_view::installation_from_ui(path))
             });
             if let Some(root) = root {
+                // Recovered provider pins and explicit choices win. Discover
+                // the one PC asset package only when the room actually opens.
+                if !self.workspace.visible && self.source_ui.is_none()
+                    && !self.session.loading && !self.ui_restore_required
+                    && self.startup.ui_assets.is_none() && !self.ui_discovery_attempted
+                    && !self.ui_assets.is_loading() && self.ui_assets.provider.is_none()
+                {
+                    self.ui_discovery_attempted=true;
+                    let package=root.join("Data").join("Client").join("UI.package");
+                    if package.is_file() && storage::reject_linked_recovery_path(&package).is_ok() {
+                        self.ui_assets.load(ui.ctx(),package);
+                    }
+                }
                 if self
                     .room
                     .requested_root
@@ -2979,16 +3655,48 @@ impl eframe::App for Studio {
                 {
                     let _ = self.viewport.set_room(Vec::new());
                     self.viewport.clear_installed_lighting();
-                    self.room.load(root, ui.ctx());
+                    let preparing_native = self.whole_sim
+                        && (self.draft.is_some() || self.working_project || self.session.loading)
+                        && !(self.session.restore_pending && self.restore_needs_library());
+                    if preparing_native { self.room.defer_until_sources(root.clone()); }
+                    else { self.room.load(root.clone(), ui.ctx()); }
+                }
+                if self.room.loading && !self.room.worker_started() {
+                    if let Some(sources)=self.character.source_ui_scope() {
+                        self.room.load_with_sources(root,sources,ui.ctx());
+                    } else if !self.whole_sim
+                        || (self.draft.is_none() && !self.working_project && !self.session.loading)
+                        || (self.session.restore_pending && self.restore_needs_library())
+                        || (self.character.requested.is_some() && !self.character.loading && self.character.receipt.is_none())
+                    {
+                        // Empty/failed projects and item/pose restores can never
+                        // provide this early native scope. Keep the ordinary
+                        // independent room loader available instead of waiting.
+                        self.room.load(root,ui.ctx());
+                    }
                 }
             }
         }
         self.room.poll(&mut self.viewport);
-        self.drain();
+        self.drain(ui.ctx());
         self.finish_restore();
         self.startup_edit();
+        self.advance_switch_probe(ui.ctx());
         self.refresh_character(ui.ctx());
         self.poll_character();
+        // A cached Sim can beat the room's original camera tuning. Finish
+        // only the still-pending automatic camera; restored/user cameras win.
+        if !self.sim_camera_initialized && !self.session.restored && self.startup.camera.is_none()
+            && self.room.tuning.is_some()
+        {
+            if let Some(receipt)=self.character.receipt.as_ref() {
+                match self.room.default_source_camera(receipt.age,receipt.species) {
+                    Ok(camera)=>{self.viewport.camera=camera;self.mark_session_dirty();},
+                    Err(error)=>self.room.issues.push(format!("Original camera context not applied: {error}")),
+                }
+                self.sim_camera_initialized=true;
+            }
+        }
         self.update_pose();
         if self
             .query_changed
@@ -2996,8 +3704,21 @@ impl eframe::App for Studio {
         {
             self.start_search();
         }
-        if let Some(source_ui) = &mut self.source_ui {
-            source_ui.update_editor(self.draft.as_ref(),self.slot,self.working_project);
+        if ui.input(|i| i.key_pressed(egui::Key::F6)) && !self.workspace.visible {
+            hub::resume(self);
+        }
+        if self.workspace.visible {
+            hub::show(self,ui);
+        } else if let Some(source_ui) = &mut self.source_ui {
+            let scene_identity = self.character.receipt.as_ref()
+                .filter(|receipt| !self.character.loading && self.presented_character.as_ref() == Some(&receipt.identity))
+                .map(|receipt| &receipt.identity);
+            let globals = if self.pose_reset || self.pose_palette_sha256.is_none() {
+                self.bind.as_ref().map(|bind| bind.global.as_slice()).unwrap_or(&[])
+            } else { self.pose_globals.as_slice() };
+            source_ui.update_scene(scene_identity, self.rig.as_ref(), globals);
+            source_ui.update_sources(self.character.source_ui_scope());
+            source_ui.update_editor(self.draft.as_ref(),self.slot,self.working_project||self.character.loading,self.character.receipt.as_ref());
             source_ui.surface(ui, &mut self.viewport);
             let actions=source_ui.take_actions();
             for request in actions {
@@ -3006,6 +3727,14 @@ impl eframe::App for Studio {
                     continue;
                 }
                 match request.action {
+                    external_cas_source_ui::actor::EditorAction::CameraArea(event)=>{
+                        if let Some(actor)=&mut self.source_ui {
+                            if let Err(reason)=actor.observe_area(event) {
+                                self.errors.push(reason);
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                    },
                     external_cas_source_ui::actor::EditorAction::Undo=>self.start_draft_change(library::DraftChange::Undo),
                     external_cas_source_ui::actor::EditorAction::Redo=>self.start_draft_change(library::DraftChange::Redo),
                     _=>self.errors.push(format!("Original UI action {} has no qualified native implementation",request.original.name)),
@@ -3014,6 +3743,17 @@ impl eframe::App for Studio {
         } else {
             cas_ui::show(self, ui);
         }
+        if self.native_first_presented_ms.is_none()
+            && self.presented_character.is_some()
+            && self.first_character_frame.is_some_and(|frame| self.viewport.rendered_frames > frame)
+        {
+            let elapsed_ms = self.started.elapsed().as_secs_f64() * 1000.;
+            self.native_first_presented_ms = Some(elapsed_ms);
+            self.native_first_presented_during_browse = self.scanning;
+            eprintln!("[external-cas-startup] actual Sim frame presented at {elapsed_ms:.3} ms; browsing still loading: {}", self.scanning);
+        }
+        hub::portraits::frame(self,ui.ctx());
+        self.browse.note_rendered(self.viewport.rendered_frames);
         if !self.searching {
             if let Some(requested) = self.search_requested_at {
                 self.search_first_frame_ms
@@ -3049,30 +3789,13 @@ impl eframe::App for Studio {
             frame_started,
         );
         if self.profile.running(self.startup.profile_frames) {
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
-        }
-        if self.closing {
-            egui::Window::new("Finishing recovery")
-                .collapsible(false)
-                .show(ui.ctx(), |ui| {
-                    ui.label("Finishing verified recovery and local editor context...");
-                    if let Some(error) = self.session.error.clone() {
-                        ui.colored_label(egui::Color32::LIGHT_RED, error);
-                        ui.horizontal(|ui| {
-                            if ui.button("Retry context save").clicked() {
-                                self.session.error = None;
-                                self.mark_session_dirty();
-                            }
-                            if ui.button("Close keeping prior session").clicked() {
-                                self.allow_close = true;
-                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                        });
-                    }
-                });
+            ui.ctx().request_repaint();
         }
         let ctx = ui.ctx();
         self.save_session(false);
+        if startup_before.as_ref().is_some_and(|before| *before != self.diagnostic_pending()) {
+            ctx.request_repaint();
+        }
         self.capture_and_report(ctx);
         self.handle_close(ctx);
         if self.scanning
@@ -3091,8 +3814,9 @@ impl eframe::App for Studio {
         {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
-        if self.playing {
-            ctx.request_repaint_after(Duration::from_millis(16));
+        if self.playing && !self.workspace.visible && !ctx.input(|i| i.viewport().minimized == Some(true)) {
+            // Use the display's own presentation cadence while animating.
+            ctx.request_repaint();
         }
     }
 }
@@ -3143,6 +3867,18 @@ mod restored_view_tests {
 mod persistence_path_tests {
     use super::same_provider_path;
     use std::path::Path;
+    #[test]
+    fn saved_browser_selection_does_not_replace_whole_sim_view() {
+        let mut saved = super::SessionState::default();
+        saved.extra.insert("whole_sim_view".into(), serde_json::json!(true));
+        saved.selection = Some(super::ResourceSelection::new("034AEECB:00000000:0000000000000001", std::path::PathBuf::from("private.package")));
+        assert!(super::Startup::default().whole_sim_mode(&saved));
+        assert!(!super::Startup { selection_requested: true, ..Default::default() }.whole_sim_mode(&saved));
+        assert!(super::Startup { selection_requested: true, sim_view: true, ..Default::default() }.whole_sim_mode(&saved));
+        saved.extra.insert("whole_sim_view".into(), serde_json::json!(false));
+        assert!(!super::Startup::default().whole_sim_mode(&saved));
+    }
+
     #[test]
     #[cfg(windows)]
     fn canonical_windows_and_user_path_spellings_restore_the_same_provider() {

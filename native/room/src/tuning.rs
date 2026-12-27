@@ -4,6 +4,9 @@
 use crate::*;
 use external_cas_assets::ResourceKey;
 use external_cas_character::{ResolvedTuningNode, ResolvedTuningRecord};
+use external_cas_scene::cas_camera::{
+    SourceCasCameraProfile, SourceCasCameraProjection, source_cas_camera_frame,
+};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -40,11 +43,15 @@ impl CameraParameters {
         if origin.iter().any(|v| !v.is_finite()) {
             return Err("nonfinite explicit camera origin".into());
         }
-        Ok([
+        let relative = [
             self.target[0].finite()? - origin[0],
             self.target[1].finite()? - origin[1],
             self.target[2].finite()? - origin[2],
-        ])
+        ];
+        if relative.iter().any(|v| !v.is_finite()) {
+            return Err("Applied room-relative camera target exceeds the finite source range".into());
+        }
+        Ok(relative)
     }
 }
 #[derive(Debug, Clone, Serialize)]
@@ -90,6 +97,131 @@ pub struct CameraTuning {
     /// Retains unrecognized fields and all explicit source text; absent class
     /// defaults are not materialized from another age/species record.
     pub source_record: ResolvedTuningNode,
+}
+
+/// A source-selected unshifted perspective profile. The camera equation has a
+/// separately qualified 4:3 reference FOV. The caller still owns the viewport,
+/// actor placement, and clipping policy.
+#[derive(Debug)]
+pub struct ResolvedRoomCamera<'a> {
+    pub profile: SourceCasCameraProfile,
+    pub origin: RoomRenderOrigin,
+    pub xml_pin: &'a RoomSourcePin,
+    pub simdata_pin: &'a RoomSourcePin,
+    pub region: &'a CameraRegion,
+    pub pose_override: Option<&'a CameraPoseOverride>,
+}
+
+pub const DEFAULT_CAMERA_REGION_ID: i64 = 64;
+
+/// Independently observed installed ShiftCameraTunables registrations. The
+/// original CASAgeGenderPane and CASCustomizer report their visibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SourceUiCameraArea {
+    Personality,
+    ClothingCatalog,
+}
+
+impl SourceUiCameraArea {
+    pub fn from_registration(id: u32, delta_x: i32) -> Result<Self> {
+        match (id, delta_x) {
+            (1, 260) => Ok(Self::Personality),
+            (2, -250) => Ok(Self::ClothingCatalog),
+            _ => Err("CAS UI area registration has no qualified camera-pan evidence".into()),
+        }
+    }
+
+    pub fn registration(self) -> (u32, i32) {
+        match self {
+            Self::Personality => (1, 260),
+            Self::ClothingCatalog => (2, -250),
+        }
+    }
+}
+
+/// Place the center of the focal plane in the visible stage after the source
+/// pane consumes its signed horizontal area. Moving the world target also
+/// moves the eye, retaining parallax, the original rotation and source FOV.
+///
+/// The half-area rule is qualified against the installed opaque room mesh
+/// using three archived native 2560x1385 frame pairs and no fitted constants.
+/// Sim placement and simultaneous area composition have separate contracts.
+/// Always supply the unpanned profile so a scope switch cannot accumulate.
+pub fn reframe_source_camera_for_ui(
+    profile: SourceCasCameraProfile,
+    viewport: [u32; 2],
+    area: Option<SourceUiCameraArea>,
+) -> Result<SourceCasCameraProfile> {
+    let [width, height] = viewport;
+    if width == 0 || height == 0 {
+        return Err("CAS UI camera pan requires a nonempty render viewport".into());
+    }
+    let Some(area) = area else { return Ok(profile); };
+    let (_, delta_x) = area.registration();
+    if delta_x.unsigned_abs() >= width {
+        return Err("Verified CAS UI area cannot fit the render viewport".into());
+    }
+    let frame = source_cas_camera_frame(
+        profile,
+        SourceCasCameraProjection {
+            aspect_ratio: width as f32 / height as f32,
+            // The pan uses only the camera-right basis and focal span.
+            // Render clipping remains the viewport's independently selected policy.
+            near_clip: 1.,
+            far_clip: 2.,
+        },
+    )?;
+    let pan = -0.5 * f64::from(delta_x) * f64::from(frame.horizontal_span)
+        * f64::from(profile.distance) / f64::from(width);
+    let target = std::array::from_fn(|axis| profile.target[axis] + frame.right[axis] * pan as f32);
+    if target.iter().any(|component| !component.is_finite()) {
+        return Err("CAS UI camera pan exceeded the finite source coordinate range".into());
+    }
+    Ok(SourceCasCameraProfile { target, ..profile })
+}
+
+impl CameraTuning {
+    /// The numeric selectors are joined from the matching installed SimData.
+    /// No display-name heuristic, implicit pose fallback or adjacent region is
+    /// permitted when an exact native selector is requested.
+    pub fn resolve_profile(
+        &self,
+        region_id: i64,
+        pose_id: Option<i64>,
+        origin: RoomRenderOrigin,
+    ) -> Result<ResolvedRoomCamera<'_>> {
+        let simdata_pin = self.simdata_pin.as_ref().ok_or("CAS camera has no verified SimData partner")?;
+        let mut regions = self.cameras.iter().filter(|region| region.source_region_id == Some(region_id));
+        let region = regions.next().filter(|_| regions.next().is_none())
+            .ok_or("Native CAS camera region is absent or ambiguous")?;
+        let pose_override = if let Some(pose_id) = pose_id {
+            let mut matches = region.pose_overrides.iter().filter(|pose| pose.source_pose_id == Some(pose_id));
+            Some(matches.next().filter(|_| matches.next().is_none())
+                .ok_or("Native CAS pose camera is absent or ambiguous")?)
+        } else {
+            None
+        };
+        let camera = pose_override.map_or(&region.camera, |pose| &pose.camera);
+        let fov_degrees = camera.fov.finite()?;
+        let distance = camera.distance.finite()?;
+        if !(0. < fov_degrees && fov_degrees < 180. && distance > 0.) {
+            return Err("Invalid source CAS camera field of view or distance".into());
+        }
+        Ok(ResolvedRoomCamera {
+            profile: SourceCasCameraProfile {
+                target: camera.target_relative_to(origin.position)?,
+                fov_degrees,
+                distance,
+                orbital_rotation_degrees: camera.orbital_rotation.finite()?,
+                pitch_degrees: camera.pitch.as_ref().ok_or("Native CAS camera pitch is absent")?.finite()?,
+            },
+            origin,
+            xml_pin: &self.source_pin,
+            simdata_pin,
+            region,
+            pose_override,
+        })
+    }
 }
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CasKeyLight {
@@ -151,6 +283,21 @@ pub struct CasTuningScene {
     pub issues: Vec<RoomIssue>,
     pub simdata: Vec<CasDataResource>,
     pub logical_decisions: Vec<LogicalTuningDecision>,
+}
+/// Pure reconstruction from retained original record/SimData bytes. The owner
+/// must authenticate their source pins and current scope before display.
+pub fn reconstruct_camera_record(record:ResolvedTuningRecord,pin:RoomSourcePin,data:Option<&CasDataResource>)->Result<CameraTuning>{
+    if record.class!="Client_CASCameraTuning" {return Err("Room camera record class differs".into())}
+    let mut result=camera(record,pin)?;
+    if let Some(data)=data {if data.source.pin.key!=ResourceKey::new(0x545ac67a,0x005adec7,result.instance){return Err("Room camera SimData source key differs".into())}camera_data(&mut result,data)?;}
+    Ok(result)
+}
+/// The same typed defaults/unknown-field rules used by the installed loader.
+pub fn reconstruct_lighting_record(record:ResolvedTuningRecord,pin:RoomSourcePin,data:Option<&CasDataResource>)->Result<LightingTuning>{
+    if record.class!="Client_CASLightingTuning" {return Err("Room lighting record class differs".into())}
+    let mut result=lighting(record,pin)?;
+    if let Some(data)=data {if data.source.pin.key!=ResourceKey::new(0x545ac67a,0x000a3610,result.instance){return Err("Room lighting SimData source key differs".into())}lighting_data(&mut result,data)?;}
+    Ok(result)
 }
 
 /// Source Client_CASTuning.PresetRotation, separate from camera orbital tuning.
@@ -725,6 +872,103 @@ mod tests {
             [0., 1., 0.]
         );
         assert!(camera.target_relative_to([f32::NAN, 0., 0.]).is_err());
+    }
+
+    #[test]
+    fn ui_pan_moves_the_focal_plane_and_preserves_depth_parallax() {
+        let profile = SourceCasCameraProfile {
+            target: [3., 1., -2.], fov_degrees: 44., distance: 3.95,
+            orbital_rotation_degrees: 177., pitch_degrees: 5.,
+        };
+        for [width, height] in [[2560, 1385], [1440, 900]] {
+            let projection = SourceCasCameraProjection {
+                aspect_ratio: width as f32 / height as f32, near_clip: 0.01, far_clip: 200.,
+            };
+            let original = source_cas_camera_frame(profile, projection).unwrap();
+            let distant = std::array::from_fn(|axis|
+                profile.target[axis] - original.backward[axis] * profile.distance);
+            for (area, expected) in [
+                (SourceUiCameraArea::Personality, 130.),
+                (SourceUiCameraArea::ClothingCatalog, -125.),
+            ] {
+                let framed = reframe_source_camera_for_ui(profile, [width, height], Some(area)).unwrap();
+                let f = source_cas_camera_frame(framed, projection).unwrap();
+                let project_x = |at: [f32; 3]| {
+                    let p: [f32; 3] = std::array::from_fn(|axis| at[axis] - f.eye[axis]);
+                    let right = p.into_iter().zip(f.right).map(|(a, b)| a * b).sum::<f32>();
+                    let depth = -p.into_iter().zip(f.backward).map(|(a, b)| a * b).sum::<f32>();
+                    right * width as f32 / (depth * f.horizontal_span)
+                };
+                assert!((project_x(profile.target) - expected).abs() < 0.02);
+                assert!((project_x(distant) - expected * 0.5).abs() < 0.02);
+                assert_eq!(framed.fov_degrees.to_bits(), profile.fov_degrees.to_bits());
+                assert_eq!(framed.pitch_degrees.to_bits(), profile.pitch_degrees.to_bits());
+            }
+        }
+        assert_eq!(reframe_source_camera_for_ui(profile, [2560, 1385], None).unwrap().target, profile.target);
+        assert!(reframe_source_camera_for_ui(profile, [0, 1385], None).is_err());
+        assert!(SourceUiCameraArea::from_registration(1, 261).is_err());
+    }
+
+    #[test]
+    fn native_region_and_pose_use_the_same_source_pins_and_room_basis() {
+        let float = |value: f32| TuningFloat { bits: value.to_bits(), lexical: value.to_string() };
+        let pin = RoomSourcePin {
+            provider_path: "own-camera-fixture.package".into(),
+            key: ResourceKey::new(0, 0, 1),
+            ordinal: 0,
+            index_sha256: "00".repeat(32),
+            payload_sha256: "11".repeat(32),
+        };
+        let mut tuning = CameraTuning {
+            instance: 1,
+            name: "OwnCamera".into(),
+            resource_namespace: "castuning".into(),
+            source_pin: pin.clone(),
+            ages: vec!["ADULT".into()],
+            species: vec!["HUMAN".into()],
+            occult: vec![],
+            cas_mode: vec![],
+            cameras: vec![CameraRegion {
+                region: "CameraDefault".into(),
+                source_region_id: Some(DEFAULT_CAMERA_REGION_ID),
+                camera: CameraParameters {
+                    target: [float(11.), float(13.), float(17.)],
+                    fov: float(45.),
+                    distance: float(4.),
+                    orbital_rotation: float(175.),
+                    pitch: Some(float(5.)),
+                },
+                pose_overrides: vec![],
+            }],
+            interaction: CameraInteraction::default(),
+            simdata_pin: Some(pin),
+            source_record: n("I", "OwnCamera", "", vec![]),
+        };
+        let basis = RoomRenderOrigin {
+            object_index: 1, object_id: Some(10), definition_instance: Some(20), position: [10., 10., 10.],
+        };
+        let exact = tuning.resolve_profile(DEFAULT_CAMERA_REGION_ID, None, basis).unwrap();
+        assert_eq!(exact.origin, basis);
+        assert_eq!(exact.profile.target, [1., 3., 7.]);
+        assert_eq!(exact.profile.orbital_rotation_degrees, 175.);
+        assert_eq!(exact.profile.pitch_degrees, 5.);
+        assert!(exact.pose_override.is_none());
+        assert!(tuning.resolve_profile(0, None, basis).is_err());
+        let mut pose_camera = tuning.cameras[0].camera.clone();
+        pose_camera.fov = float(20.);
+        tuning.cameras[0].pose_overrides.push(CameraPoseOverride {
+            pose: "OWN_POSE".into(), source_pose_id: Some(7), camera: pose_camera,
+        });
+        let exact = tuning.resolve_profile(DEFAULT_CAMERA_REGION_ID, Some(7), basis).unwrap();
+        assert_eq!(exact.profile.fov_degrees, 20.);
+        assert_eq!(exact.pose_override.unwrap().pose, "OWN_POSE");
+        assert!(tuning.resolve_profile(DEFAULT_CAMERA_REGION_ID, Some(8), basis).is_err());
+        tuning.cameras.push(tuning.cameras[0].clone());
+        assert!(tuning.resolve_profile(DEFAULT_CAMERA_REGION_ID, None, basis).is_err());
+        tuning.cameras.pop();
+        tuning.simdata_pin = None;
+        assert!(tuning.resolve_profile(DEFAULT_CAMERA_REGION_ID, None, basis).is_err());
     }
     #[test]
     fn preset_rotation_keeps_source_angles_and_omitted_values_unknown() {

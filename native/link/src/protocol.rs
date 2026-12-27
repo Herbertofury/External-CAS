@@ -186,6 +186,13 @@ pub fn configure_stream(stream: &TcpStream, timeout: Duration) -> Result<()> {
 #[serde(tag = "kind", content = "body", deny_unknown_fields)]
 pub enum ControlMessage {
     Capabilities(crate::Capabilities),
+    ReadSelection,
+    SelectionState {
+        session: crate::RuntimeSession,
+        capabilities: crate::Capabilities,
+        sequence: u64,
+        identity: Option<crate::SimIdentity>,
+    },
     ObserveSelection {
         sequence: u64,
         identity: Option<crate::SimIdentity>,
@@ -195,6 +202,10 @@ pub enum ControlMessage {
     },
     SnapshotRequest {
         ticket: crate::SelectionTicket,
+    },
+    SelectedSnapshotRequest {
+        ticket: crate::SelectionTicket,
+        selection_sequence: u64,
     },
     Snapshot {
         ticket: crate::SelectionTicket,
@@ -217,6 +228,22 @@ pub enum ControlMessage {
         session_nonce: [u8; 16],
         snapshot: crate::Snapshot,
     },
+    TrialTonePrepare {
+        identity: crate::SimIdentity,
+        selection_sequence: u64,
+        base_revision: crate::Digest32,
+        direction: crate::tone_trial::ToneDirection,
+    },
+    TrialToneApply {
+        review_sha256: crate::Digest32,
+    },
+    TrialToneStatus {
+        review_sha256: crate::Digest32,
+    },
+    TrialToneRollback {
+        review_sha256: crate::Digest32,
+    },
+    TrialToneOutcome(crate::tone_trial::ToneTrialOutcome),
     Refused {
         operation_id: Option<[u8; 16]>,
         reason: String,

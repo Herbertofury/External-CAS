@@ -5,6 +5,41 @@ use std::path::{Path, PathBuf};
 
 const PORTABLE_RECOVERY: &str = "portable_recovery_v1";
 
+// The standalone binary resolves its launch options once, before starting
+// workers. They must not fall back to a different Windows profile in portable mode.
+static WORKER_PATHS: std::sync::OnceLock<WorkerPaths> = std::sync::OnceLock::new();
+
+#[derive(Debug, Default)]
+struct WorkerPaths {
+    catalog: Option<PathBuf>,
+    portable_prepared: Option<PathBuf>,
+}
+
+impl From<&DataPaths> for WorkerPaths {
+    fn from(paths: &DataPaths) -> Self {
+        Self {
+            catalog: paths.catalog_path.clone(),
+            portable_prepared: if paths.portable {
+                paths.session_root.as_deref().and_then(Path::parent).map(|root| root.join("Prepared"))
+            } else {
+                None
+            },
+        }
+    }
+}
+
+pub(crate) fn set_worker_paths(paths: &DataPaths) {
+    WORKER_PATHS.set(paths.into()).expect("worker paths must be set once at startup");
+}
+
+pub(crate) fn worker_catalog() -> Option<PathBuf> {
+    WORKER_PATHS.get()?.catalog.clone()
+}
+
+pub(crate) fn portable_prepared(name: &str) -> Option<PathBuf> {
+    Some(WORKER_PATHS.get()?.portable_prepared.as_ref()?.join(name))
+}
+
 #[derive(Default)]
 pub(crate) struct DataPaths {
     pub(crate) portable: bool,
@@ -105,7 +140,7 @@ fn metadata_is_link(metadata: &std::fs::Metadata) -> bool {
 
 /// Refuse existing links before creating the recovery path. The Tray writer
 /// independently checks its destination and verifies the saved project.
-fn reject_linked_recovery_path(path: &Path) -> Result<(), String> {
+pub(crate) fn reject_linked_recovery_path(path: &Path) -> Result<(), String> {
     for part in path.ancestors() {
         let metadata = match std::fs::symlink_metadata(part) {
             Ok(metadata) => metadata,
@@ -348,7 +383,7 @@ mod tests {
     #[test]
     fn edited_portable_draft_reopens_from_copied_or_moved_session_storage() {
         use external_cas_session::SessionStore;
-        use external_cas_tray::{ProjectDraft, create_project, scan_library};
+        use external_cas_tray::{MissingColorShiftPolicy, ProjectDraft, create_project, scan_library};
         use std::fs;
 
         fn copy_owned_directory(from: &Path, to: &Path) {
@@ -385,6 +420,19 @@ mod tests {
         let mut draft = ProjectDraft::from_project(&project).unwrap();
         let slot = draft.slots().unwrap().remove(0);
         draft.apply_slot(0, &slot, 29, slot.body_type).unwrap();
+        let color = draft.color_shifts().unwrap().remove(0);
+        let edited_color = 0x4000_0000_1234_5678;
+        assert_eq!(color.value, None);
+        draft
+            .apply_color_shift(
+                1, &color.slot, None, edited_color,
+                MissingColorShiftPolicy::MaterializeNeutralOthers,
+            )
+            .unwrap();
+        draft.undo(2).unwrap();
+        assert_eq!(draft.color_shifts().unwrap()[0].value, None);
+        draft.redo(3).unwrap();
+        assert_eq!(draft.color_shifts().unwrap()[0].value, Some(edited_color));
 
         let old = owned.0.join("old portable");
         let paths = DataPaths::resolve(Some(old.clone()), None, None, None).unwrap();
@@ -397,6 +445,26 @@ mod tests {
         let store = SessionStore::at(paths.session_root.unwrap()).unwrap();
         let receipt = store.save(&state).unwrap();
 
+        // A completely written newer Tray snapshot must not supersede the
+        // active pointer when the durable editor session write is refused.
+        let color = draft.color_shifts().unwrap().remove(0);
+        draft
+            .apply_color_shift(
+                4, &color.slot, Some(edited_color), edited_color + 1,
+                MissingColorShiftPolicy::RequireExisting,
+            )
+            .unwrap();
+        let newer = save_draft_recovery(&draft, Some(&old.join("Recovery"))).unwrap();
+        let mut incompatible = state.clone();
+        let later_revision = newer.remember(&mut incompatible, true);
+        incompatible.extra.insert("tick".into(), serde_json::json!(3));
+        assert!(matches!(
+            store.save(&incompatible),
+            Err(external_cas_session::SessionError::Invalid(message)) if message.contains("tick")
+        ));
+        assert!(later_revision.exists());
+        assert_eq!(store.load().unwrap().state.as_ref(), Some(&state));
+
         let new = owned.0.join("new portable");
         copy_owned_directory(&old, &new);
         let paths = DataPaths::resolve(Some(new.clone()), None, None, None).unwrap();
@@ -404,8 +472,9 @@ mod tests {
         let restored = store.load().unwrap();
         assert_eq!(restored.snapshot_sha256, Some(receipt.sha256));
         assert_eq!(restored.state.as_ref(), Some(&state));
+        let restored_state = restored.state.as_ref().unwrap();
         let reopen = || {
-            ProjectOpen::saved(&state, &paths)
+            ProjectOpen::saved(restored_state, &paths)
                 .unwrap()
                 .unwrap()
                 .reopen()
@@ -417,13 +486,14 @@ mod tests {
             assert_eq!(old_revision.exists(), original_present);
             let recovered = reopen();
             assert_eq!(recovered.directory, expected);
+            let reopened = ProjectDraft::from_project(&recovered).unwrap();
+            assert_eq!(reopened.slots().unwrap()[0].part_id, 29);
+            assert_eq!(reopened.color_shifts().unwrap()[0].value, Some(edited_color));
+            let preserved_later = new.join("Recovery").join(later_revision.file_name().unwrap());
+            let preserved = external_cas_tray::reopen_project(&preserved_later).unwrap();
             assert_eq!(
-                ProjectDraft::from_project(&recovered)
-                    .unwrap()
-                    .slots()
-                    .unwrap()[0]
-                    .part_id,
-                29
+                ProjectDraft::from_project(&preserved).unwrap().color_shifts().unwrap()[0].value,
+                Some(edited_color + 1)
             );
             if original_present {
                 fs::rename(&old, owned.0.join("removed old name")).unwrap();

@@ -180,6 +180,51 @@ fn save_after_clock_rollback_reopens_latest_committed_context() {
 }
 
 #[test]
+fn warmed_save_preflight_keeps_the_verified_filename_ordering_floor() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let root = PrivateRoot::new();
+    let store = root.store();
+    let future = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+        + 86_400_000_000_000;
+    let checkpoint = fixture(
+        &root,
+        &format!("session-{future:039}-0000000000-00000000000000000000.json"),
+        SESSION_SCHEMA,
+        json!({"ui_tab":"poses"}),
+    );
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.snapshot, Some(checkpoint));
+
+    // load() warms the marker cache. Save must still retain its verified
+    // filename order floor when UTC has moved backward or repeats.
+    let saved = store
+        .save(&SessionState {
+            ui_tab: "project".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let saved_time: u128 = saved
+        .path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("session-")
+        .unwrap()
+        .split('-')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(saved_time, future + 1);
+    assert_eq!(store.load().unwrap().snapshot, Some(saved.path));
+}
+
+#[test]
 fn torn_newest_snapshot_or_marker_falls_back_without_modifying_previous() {
     let root = PrivateRoot::new();
     let store = root.store();
@@ -472,4 +517,127 @@ fn invalid_context_is_not_persisted_and_empty_load_creates_nothing() {
     state.roots.push(PathBuf::from("relative"));
     assert!(store.save(&state).is_err());
     assert!(!absent.exists());
+}
+
+#[test]
+fn colliding_extension_fields_never_commit_an_unreopenable_or_changed_session() {
+    let root = PrivateRoot::new();
+    let store = root.store();
+    let known = SessionState {
+        selection: Some(ResourceSelection::new(
+            "034AEECB:00000000:0123456789ABCDEF",
+            root.0.join("selected.package"),
+        )),
+        rig: Some(PinnedFile::new(root.0.join("rig.fixture"), "a".repeat(64))),
+        clip: Some(ClipSelection::new(
+            "6B20C4F3:00000000:1234567890ABCDEF",
+            root.0.join("clip.package"),
+            "b".repeat(64),
+        )),
+        ..Default::default()
+    };
+    let good = store.save(&known).unwrap();
+    let count = fs::read_dir(&root.0).unwrap().count();
+    for (field, value, get_extra) in [
+        (
+            "tick",
+            json!(3),
+            top_extra as fn(&mut SessionState) -> &mut Extensions,
+        ),
+        ("distance", json!(4), camera_extra),
+        // This optional field is omitted when absent; a collision can silently
+        // become the real value on reload instead of just producing an error.
+        ("payload_sha256", json!("c".repeat(64)), selection_extra),
+        ("sha256", json!("d".repeat(64)), rig_extra),
+        ("provider_path", json!("other.package"), clip_extra),
+    ] {
+        let mut bad = known.clone();
+        get_extra(&mut bad).insert(field.into(), value);
+        assert!(
+            matches!(store.save(&bad), Err(SessionError::Invalid(reason)) if reason.contains(field)),
+            "reserved field {field} was not rejected"
+        );
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), count);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.snapshot, Some(good.path.clone()));
+        assert_eq!(loaded.state, Some(known.clone()));
+        assert!(loaded.issues.is_empty());
+    }
+}
+
+#[test]
+fn warmed_append_guard_detects_recommitted_future_envelope_with_restored_timestamps() {
+    let root = PrivateRoot::new();
+    let store = root.store();
+    let receipt = store.save(&SessionState::default()).unwrap();
+    // save() has already cached this exact known completion marker.
+    let snapshot_time = fs::metadata(&receipt.path).unwrap().modified().unwrap();
+    let marker_time = fs::metadata(&receipt.marker_path)
+        .unwrap()
+        .modified()
+        .unwrap();
+    let mut envelope: Value = serde_json::from_slice(&fs::read(&receipt.path).unwrap()).unwrap();
+    envelope["schema"] = json!(SESSION_SCHEMA + 1);
+    fs::write(&receipt.path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+    // Even a current-schema marker must not hide a valid future envelope.
+    commit(&receipt.path, SESSION_SCHEMA);
+    for (path, time) in [
+        (&receipt.path, snapshot_time),
+        (&receipt.marker_path, marker_time),
+    ] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(time))
+            .unwrap();
+    }
+    let snapshot = fs::read(&receipt.path).unwrap();
+    let marker = fs::read(&receipt.marker_path).unwrap();
+    let before = fs::read_dir(&root.0).unwrap().count();
+    assert!(matches!(
+        store.save(&SessionState::default()),
+        Err(SessionError::FutureSchema { versions }) if versions == vec![SESSION_SCHEMA + 1]
+    ));
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), before);
+    assert_eq!(fs::read(&receipt.path).unwrap(), snapshot);
+    assert_eq!(fs::read(&receipt.marker_path).unwrap(), marker);
+}
+
+#[test]
+fn warmed_append_guard_checks_new_future_markers_from_another_writer() {
+    let root = PrivateRoot::new();
+    let store = root.store();
+    store.save(&SessionState::default()).unwrap();
+    let path = fixture(
+        &root,
+        latest_name(),
+        SESSION_SCHEMA + 3,
+        json!({"newer":"untouched"}),
+    );
+    commit(&path, SESSION_SCHEMA + 3);
+    let original = fs::read(&path).unwrap();
+    assert!(matches!(
+        store.save(&SessionState::default()),
+        Err(SessionError::FutureSchema { versions }) if versions == vec![SESSION_SCHEMA + 3]
+    ));
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+type Extensions = std::collections::BTreeMap<String, Value>;
+
+fn top_extra(session: &mut SessionState) -> &mut Extensions {
+    &mut session.extra
+}
+fn camera_extra(session: &mut SessionState) -> &mut Extensions {
+    &mut session.camera.extra
+}
+fn selection_extra(session: &mut SessionState) -> &mut Extensions {
+    &mut session.selection.as_mut().unwrap().extra
+}
+fn rig_extra(session: &mut SessionState) -> &mut Extensions {
+    &mut session.rig.as_mut().unwrap().extra
+}
+fn clip_extra(session: &mut SessionState) -> &mut Extensions {
+    &mut session.clip.as_mut().unwrap().extra
 }

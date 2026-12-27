@@ -20,7 +20,8 @@ also refuses existing filenames. It stages the encoded image in the chosen
 folder and reports `capture.status` as saved, not_saved, or not_requested.
 Runtime captures and source paths
 are private and must stay excluded from Git. A diagnostic timeout terminates
-only its own child, retaining any partial evidence.
+only its own child. The launcher still writes stdout, stderr, a memory-sample
+array and run metadata with `timedOut: true` before reporting the timeout.
 
 Report package/CASP counts, cache hits/misses, unreadable/unsupported sources,
 query, columns, actual hardware, other active workloads and cache state. Repeat
@@ -37,3 +38,18 @@ Component throughput and a tiny populated fixture do not establish large-library
 performance. No in-game baseline or improvement ratio is implied. Clean-machine,
 long-session, multiple-real-Sim, GPU/frame-pacing and interactive input-to-visible
 qualification remain acceptance gates.
+
+Superseded wardrobe searches also stop in the design/swatch grouping stage,
+without publishing partial groups. The focused grouping fixtures retain every
+row and exact first-seen design/stable swatch order for live searches. In the
+4,096-row cancelled fixture, 256 group assignments were visited and no sort
+started, instead of processing the entire stale result. This is a work-count
+check, not an interactive timing claim; a single already-running stable sort
+can still finish before its result is discarded.
+
+The combined search candidate keeps the SQLite negative-query shortcut and
+cooperative gallery grouping in the same native tree. Application worker
+fixtures exercise Unicode multi-term and body filtering, ordering, result
+generation, and an already superseded direct search without publication.
+Catalog and grouping fixtures separately cover the indexed shortcut and
+mid-work cancellation. This is not a populated Windows UI measurement.

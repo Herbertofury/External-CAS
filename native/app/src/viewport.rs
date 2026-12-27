@@ -1,5 +1,15 @@
+use crate::{character_view, hub::portrait_cache::{self, PortraitKey, SimPortraitTarget}};
 use eframe::{egui, egui_wgpu::RenderState};
+use std::{collections::VecDeque, path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}};
 use wgpu::util::DeviceExt;
+
+#[path = "hub/portrait_render.rs"]
+mod portrait_render;
+#[path = "preview_shadow.rs"]
+mod preview_shadow;
+#[cfg(test)]
+#[path = "room_preview_tests.rs"]
+mod room_preview_tests;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -9,6 +19,27 @@ pub struct Vertex {
     pub uv: [f32; 2],
     pub joints: [u16; 4],
     pub weights: [f32; 4],
+    pub tangent: [f32; 3],
+}
+
+#[derive(Clone)]
+pub struct PreviewNormal {
+    pub rgba: Arc<[u8]>,
+    pub size: [u32; 2],
+    pub uv_transform: [f32; 4],
+    pub scale: f32,
+}
+impl PreviewNormal {
+    pub fn validate(&self, max_dimension: u32) -> Result<(), String> {
+        let [width, height] = self.size;
+        if width == 0 || height == 0 || width > max_dimension || height > max_dimension
+            || u64::from(width) * u64::from(height) * 4 != self.rgba.len() as u64
+            || !self.scale.is_finite() || self.uv_transform.iter().any(|value| !value.is_finite())
+        {
+            return Err("Invalid preview normal plane or parameters".into());
+        }
+        Ok(())
+    }
 }
 
 pub struct MeshPart {
@@ -16,6 +47,7 @@ pub struct MeshPart {
     pub indices: Vec<u32>,
     pub rgba: std::sync::Arc<[u8]>,
     pub texture_size: [u32; 2],
+    pub normal_map: Option<PreviewNormal>,
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -94,6 +126,48 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
 fn mul(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     std::array::from_fn(|c| std::array::from_fn(|r| (0..4).map(|k| a[k][r] * b[c][k]).sum()))
 }
+fn projected_screen_fraction(camera:Camera,framing_offset:f32,point:[f64;3],size:[u32;2]) -> Result<Option<[f64;2]>,String> {
+    projected_screen_fraction_with_view_offset(camera,framing_offset,point,[0.;3],size)
+}
+fn projected_screen_fraction_with_view_offset(camera:Camera,framing_offset:f32,point:[f64;3],view_offset:[f64;3],size:[u32;2]) -> Result<Option<[f64;2]>,String> {
+    if size.contains(&0) || !framing_offset.is_finite()
+        || point.iter().chain(view_offset.iter()).any(|value|!value.is_finite() || value.abs()>f32::MAX as f64) {
+        return Err("World binding has an invalid point or viewport".into());
+    }
+    let aspect=size[0] as f32/size[1] as f32;
+    let point=[point[0] as f32,point[1] as f32,point[2] as f32,1.];
+    let mut clip = if camera.source_cas {
+        use external_cas_scene::cas_camera::*;
+        let frame=source_cas_camera_frame(SourceCasCameraProfile {target:camera.target,fov_degrees:camera.fov_degrees,
+            distance:camera.distance,orbital_rotation_degrees:camera.yaw.to_degrees(),pitch_degrees:camera.pitch.to_degrees()},
+            SourceCasCameraProjection {aspect_ratio:aspect,near_clip:0.01,far_clip:200.})?;
+        // E559B0: first world-to-view, then float32 view offset, then
+        // projection. Keep this order rather than moving offsets across the
+        // combined matrix and changing the original rounding behavior.
+        let mut view:[f32;4]=std::array::from_fn(|row| {
+            ((frame.view_rows[0][row]*point[0]+frame.view_rows[1][row]*point[1])
+                +frame.view_rows[2][row]*point[2])+frame.view_rows[3][row]*point[3]
+        });
+        for axis in 0..3 {view[axis]+=view_offset[axis] as f32;}
+        std::array::from_fn(|row| {
+            ((frame.projection_rows[0][row]*view[0]+frame.projection_rows[1][row]*view[1])
+                +frame.projection_rows[2][row]*view[2])+frame.projection_rows[3][row]*view[3]
+        })
+    } else {
+        let matrix=camera.matrix(aspect)?;
+        let mut clip:[f32;4]=std::array::from_fn(|row|(0..4).map(|column|matrix[column][row]*point[column]).sum());
+        if view_offset != [0.;3] {
+            let projection=camera.projection_matrix(aspect)?;
+            for row in 0..4 {for column in 0..3 {clip[row]+=(view_offset[column] as f32)*projection[column][row];}}
+        }
+        clip
+    };
+    // Same homogeneous framing adjustment as the actual GPU pass.
+    clip[0]+=framing_offset*clip[3];
+    if clip.iter().any(|value|!value.is_finite()) {return Err("World binding projection is nonfinite".into());}
+    if clip[3]<=f32::EPSILON || clip[2]<0. {return Ok(None);}
+    Ok(Some([(f64::from(clip[0]/clip[3])+1.)*0.5,(1.-f64::from(clip[1]/clip[3]))*0.5]))
+}
 pub const IDENTITY: [[f32; 4]; 4] = [
     [1., 0., 0., 0.],
     [0., 1., 0., 0.],
@@ -101,6 +175,27 @@ pub const IDENTITY: [[f32; 4]; 4] = [
     [0., 0., 0., 1.],
 ];
 impl Camera {
+    /// Derive the eye and target from the unshifted orbit on every frame.
+    /// Panning the saved camera itself would compound each UI notification.
+    fn for_ui(self, size: [u32; 2], area: Option<external_cas_room::SourceUiCameraArea>) -> Result<Self, String> {
+        if !self.source_cas || area.is_none() { return Ok(self); }
+        let profile = external_cas_scene::cas_camera::SourceCasCameraProfile {
+            target: self.target, fov_degrees: self.fov_degrees, distance: self.distance,
+            orbital_rotation_degrees: self.yaw.to_degrees(), pitch_degrees: self.pitch.to_degrees(),
+        };
+        let framed = external_cas_room::reframe_source_camera_for_ui(profile, size, area)?;
+        Ok(Self { target: framed.target, ..self })
+    }
+    fn projection_matrix(&self,aspect:f32)->Result<[[f32;4];4],String>{
+        if self.source_cas {
+            use external_cas_scene::cas_camera::*;
+            return source_cas_camera_frame(SourceCasCameraProfile{target:self.target,fov_degrees:self.fov_degrees,distance:self.distance,
+                orbital_rotation_degrees:self.yaw.to_degrees(),pitch_degrees:self.pitch.to_degrees()},
+                SourceCasCameraProjection{aspect_ratio:aspect,near_clip:0.01,far_clip:200.}).map(|frame|frame.projection_rows);
+        }
+        let t=1./(0.5*self.fov_degrees.clamp(1.,120.).to_radians()).tan();let(near,far)=(0.01,200.);
+        Ok([[t/aspect,0.,0.,0.],[0.,t,0.,0.],[0.,0.,far/(near-far),-1.],[0.,0.,far*near/(near-far),0.]])
+    }
     fn matrix(&self, aspect: f32) -> Result<[[f32; 4]; 4], String> {
         if self.source_cas {
             use external_cas_scene::cas_camera::*;
@@ -198,6 +293,7 @@ pub struct Viewport {
     palette_buffer: wgpu::Buffer,
     model_buffer: wgpu::Buffer,
     lighting_buffer: wgpu::Buffer,
+    shadows: preview_shadow::Shadows,
     scene_binding: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
     parts: Vec<GpuPart>,
@@ -211,6 +307,12 @@ pub struct Viewport {
     model_pivot: [f32; 3],
     pub rendered_frames: u64,
     pub framing_offset: f32,
+    pub source_area: Option<external_cas_room::SourceUiCameraArea>,
+    portrait_bounds: Option<portrait_render::Bounds>,
+    portrait_subject: Option<(character_view::Identity, u64)>,
+    portrait_attempts: VecDeque<PortraitKey>,
+    portrait_serial: u64,
+    portrait_busy: Arc<AtomicBool>,
 }
 
 fn target(
@@ -368,6 +470,22 @@ impl Viewport {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let scene_binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -397,7 +515,7 @@ impl Viewport {
             bind_group_layouts: &[Some(&scene_layout), Some(&material_layout)],
             immediate_size: 0,
         });
-        let attributes = wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2, 3=>Uint16x4, 4=>Float32x4];
+        let attributes = wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2, 3=>Uint16x4, 4=>Float32x4, 5=>Float32x3];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("CAS skinned material"),
             layout: Some(&layout),
@@ -565,6 +683,7 @@ impl Viewport {
             palette_buffer,
             model_buffer,
             lighting_buffer,
+            shadows: preview_shadow::Shadows::default(),
             scene_binding,
             material_layout,
             parts: Vec::new(),
@@ -578,6 +697,12 @@ impl Viewport {
             model_pivot: [0.; 3],
             rendered_frames: 0,
             framing_offset: 0.,
+            source_area: None,
+            portrait_bounds: None,
+            portrait_subject: None,
+            portrait_attempts: VecDeque::new(),
+            portrait_serial: 0,
+            portrait_busy: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -587,62 +712,76 @@ impl Viewport {
         &mut self,
         source: &external_cas_room::LightingTuning,
     ) -> Result<(), String> {
-        let number = |v: &Option<external_cas_room::TuningFloat>| {
-            v.as_ref().ok_or("Installed light value absent")?.finite()
+        use external_cas_material::cas_lighting::{
+            SourceCasKeyLight, SourceCasLightBasis, SourceCasLightingProfile, SourceCasRimLight,
+            source_cas_light_frame,
         };
-        let rgb = |v: &Option<[external_cas_room::TuningFloat; 3]>| -> Result<[f32; 3], String> {
-            let v = v.as_ref().ok_or("Installed light color absent")?;
-            Ok([v[0].finite()?, v[1].finite()?, v[2].finite()?])
+        self.shadows.set_contact_strength(None);
+        let number = |value: &Option<external_cas_room::TuningFloat>| {
+            value.as_ref().ok_or("Installed light value absent")?.finite()
         };
+        let rgb = |value: &Option<[external_cas_room::TuningFloat; 3]>| -> Result<[f32; 3], String> {
+            let values = value.as_ref().ok_or("Installed light color absent")?;
+            Ok([values[0].finite()?, values[1].finite()?, values[2].finite()?])
+        };
+        let key = |light: &external_cas_room::CasKeyLight| -> Result<SourceCasKeyLight, String> {
+            Ok(SourceCasKeyLight {
+                enable: light.enable.ok_or("Installed light enable absent")?,
+                height: number(&light.height)?,
+                angle_degrees: number(&light.angle)?,
+                color: rgb(&light.color)?,
+                intensity: number(&light.intensity)?,
+                specular_intensity: number(&light.specular_intensity)?,
+            })
+        };
+        let rim = |light: &external_cas_room::CasRimLight| -> Result<SourceCasRimLight, String> {
+            Ok(SourceCasRimLight {
+                enable: light.enable.ok_or("Installed rim enable absent")?,
+                color: rgb(&light.color)?,
+                intensity: number(&light.intensity)?,
+                falloff: number(&light.falloff)?,
+            })
+        };
+        let profile = SourceCasLightingProfile {
+            light_base_height: number(&source.light_base_height)?,
+            key_lights: [key(&source.key_lights[0])?, key(&source.key_lights[1])?],
+            rim_lights: [rim(&source.rim_lights[0])?, rim(&source.rim_lights[1])?],
+            ambient_min: number(&source.ambient_min)?,
+            ambient_max: number(&source.ambient_max)?,
+        };
+        // Keep the preview's existing world axes. The exact native caller
+        // matrix remains a separate qualification from the light-vector math.
+        let basis = SourceCasLightBasis {
+            row0: [-1., 0., 0., 0.],
+            row2: [0., 0., 1., 0.],
+        };
+        let frame = source_cas_light_frame(profile, basis)?;
         let mut packed = [[0.; 4]; 9];
-        packed[0] = [
-            number(&source.ambient_min)?,
-            number(&source.ambient_max)?,
-            1.,
-            0.,
-        ];
-        for (i, light) in source.key_lights.iter().enumerate() {
-            let a = number(&light.angle)?.to_radians();
-            let h = number(&light.height)? + number(&source.light_base_height)?;
-            let d = unit([-a.sin(), h, a.cos()]);
-            let c = rgb(&light.color)?;
-            let intensity = if light.enable.ok_or("Installed light enable absent")? {
-                number(&light.intensity)?
-            } else {
-                0.
-            };
-            packed[1 + i] = [d[0], d[1], d[2], number(&light.specular_intensity)?];
-            packed[3 + i] = [c[0] * intensity, c[1] * intensity, c[2] * intensity, 0.];
+        packed[0] = [frame.ambient_intensity[0], frame.ambient_intensity[1], 1., 0.];
+        for i in 0..2 {
+            packed[i + 1] = frame.light_directions[i];
+            packed[i + 1][3] = frame.specular_terms[i];
+            packed[i + 3] = frame.light_colors[i];
+            packed[i + 5] = frame.light_colors[i + 2];
+            packed[i + 5][3] = frame.rim_falloff[i];
         }
-        for (i, light) in source.rim_lights.iter().enumerate() {
-            let c = rgb(&light.color)?;
-            let intensity = if light.enable.ok_or("Installed rim enable absent")? {
-                number(&light.intensity)?
-            } else {
-                0.
-            };
-            packed[5 + i] = [
-                c[0] * intensity,
-                c[1] * intensity,
-                c[2] * intensity,
-                number(&light.falloff)?,
-            ];
-        }
-        if packed.iter().flatten().any(|v| !v.is_finite()) {
-            return Err("Nonfinite installed lighting".into());
-        }
-        self.state
-            .queue
-            .write_buffer(&self.lighting_buffer, 0, bytemuck::cast_slice(&packed));
+        self.state.queue.write_buffer(&self.lighting_buffer, 0, bytemuck::cast_slice(&packed));
+        self.shadows.set_contact_strength(preview_shadow::installed_contact_strength(&frame));
         Ok(())
     }
     pub fn clear_installed_lighting(&mut self) {
+        self.shadows.set_contact_strength(None);
         self.state.queue.write_buffer(
             &self.lighting_buffer,
             0,
             bytemuck::cast_slice(&[[0f32; 4]; 9]),
         );
     }
+
+    pub(crate) fn editor_floor_shadow_active(&self) -> bool {
+        self.shadows.active()
+    }
+
     pub fn set_room(&mut self, parts: Vec<RoomPart>) -> Result<(), String> {
         for part in &parts {
             if part.vertices.is_empty()
@@ -674,6 +813,8 @@ impl Viewport {
                 return Err("Original room texture/material extent is invalid".into());
             }
         }
+        self.shadows.set_room(&parts);
+        self.shadows.set_contact_strength(None);
         let device = &self.state.device;
         let mut uploaded = Vec::new();
         for part in parts {
@@ -705,7 +846,7 @@ impl Viewport {
             });
             let parameters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Native room diffuse/opacity"),
-                contents: bytemuck::cast_slice(&part.tint),
+                contents: bytemuck::cast_slice(&[part.tint, [0.; 4], [0.; 4]]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
             let material = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -724,6 +865,8 @@ impl Viewport {
                         binding: 2,
                         resource: parameters.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&sampler) },
                 ],
             });
             uploaded.push(GpuRoomPart {
@@ -781,6 +924,7 @@ impl Viewport {
                     .chain(v.normal.iter())
                     .chain(v.uv.iter())
                     .chain(v.weights.iter())
+                    .chain(v.tangent.iter())
                     .any(|x| !x.is_finite())
                     || v.joints.iter().any(|&j| j >= 256)
                     || v.weights.iter().any(|&w| !(0.0..=1.0).contains(&w))
@@ -788,13 +932,28 @@ impl Viewport {
             }) {
                 return Err("Invalid vertex or skin data".into());
             }
+            if let Some(normal) = &part.normal_map {
+                normal.validate(self.state.device.limits().max_texture_dimension_2d)?;
+            }
         }
         let device = &self.state.device;
         let mut uploaded = Vec::with_capacity(parts.len());
         let mut minimum = [f32::INFINITY; 3];
         let mut maximum = [f32::NEG_INFINITY; 3];
+        let mut triangles = 0_u64;
         let mut textures = std::collections::HashMap::new();
+        let mut normal_textures = std::collections::HashMap::new();
+        // State 7 clamps U/V and linearly filters the represented source mip.
+        let normal_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("CAS normal mip-zero sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         for part in parts {
+            triangles += (part.indices.len() / 3) as u64;
             for v in &part.vertices {
                 for k in 0..3 {
                     minimum[k] = minimum[k].min(v.position[k]);
@@ -833,9 +992,33 @@ impl Viewport {
                 ..Default::default()
             });
             let color_shift = [0f32, 0., 0., 1.];
+            let (normal_view, normal_transform, normal_options) = match &part.normal_map {
+                Some(normal) => {
+                    let key = (normal.rgba.as_ptr() as usize, normal.size);
+                    let normal_view = normal_textures.entry(key).or_insert_with(|| {
+                        device.create_texture_with_data(
+                            &self.state.queue,
+                            &wgpu::TextureDescriptor {
+                                label: Some("CAS encoded normal map"),
+                                size: wgpu::Extent3d { width: normal.size[0], height: normal.size[1], depth_or_array_layers: 1 },
+                                mip_level_count: 1,
+                                sample_count: 1,
+                                dimension: wgpu::TextureDimension::D2,
+                                format: wgpu::TextureFormat::Rgba8Unorm,
+                                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                                view_formats: &[],
+                            },
+                            wgpu::util::TextureDataOrder::LayerMajor,
+                            &normal.rgba,
+                        ).create_view(&Default::default())
+                    });
+                    (&*normal_view, normal.uv_transform, [normal.scale, 1., 0., 0.])
+                }
+                None => (&*view, [0.; 4], [0.; 4]),
+            };
             let color_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("CAS source color shifts"),
-                contents: bytemuck::cast_slice(&color_shift),
+                contents: bytemuck::cast_slice(&[color_shift, normal_transform, normal_options]),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
             let material = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -854,6 +1037,8 @@ impl Viewport {
                         binding: 2,
                         resource: color_buffer.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(normal_view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&normal_sampler) },
                 ],
             });
             uploaded.push(GpuPart {
@@ -883,6 +1068,13 @@ impl Viewport {
         }
         // Keep the asset pivot independent of later user camera pans.
         self.model_pivot = pivot;
+        self.portrait_bounds = if wardrobe { None } else { portrait_render::Bounds::new(minimum, maximum) };
+        self.portrait_subject = None;
+        self.shadows.set_subject(if wardrobe {
+            None
+        } else {
+            preview_shadow::Subject::new(minimum, maximum, triangles)
+        });
         self.parts = uploaded;
         self.state.queue.write_buffer(
             &self.palette_buffer,
@@ -907,12 +1099,14 @@ impl Viewport {
             .parts
             .get_mut(index)
             .ok_or("Color target mesh is unavailable")?;
+        self.portrait_subject = None;
         part.color_shift = shift.hue_saturation_value_opacity();
         self.state.queue.write_buffer(
             &part.color_buffer,
             0,
             bytemuck::cast_slice(&part.color_shift),
         );
+        self.shadows.invalidate();
         Ok(())
     }
     pub fn set_item_color_shift(
@@ -953,6 +1147,7 @@ impl Viewport {
                 .queue
                 .write_buffer(&part.vertices, 0, bytemuck::cast_slice(vertices));
         }
+        self.shadows.invalidate();
         Ok(())
     }
     pub fn set_palette(&mut self, matrices: &[[f32; 16]]) -> Result<(), String> {
@@ -969,6 +1164,7 @@ impl Viewport {
         self.state
             .queue
             .write_buffer(&self.palette_buffer, 0, bytemuck::cast_slice(&palette));
+        self.shadows.invalidate();
         Ok(())
     }
     pub fn reset_pose(&mut self) {
@@ -977,6 +1173,174 @@ impl Viewport {
             0,
             bytemuck::cast_slice(&[IDENTITY; 256]),
         );
+        self.shadows.invalidate();
+    }
+
+    /// Bind only after installing the qualifying whole-Sim mesh. The caller
+    /// supplies the current native outfit or the verified base Everyday index 0.
+    pub(crate) fn bind_editor_portrait_subject(&mut self, identity: &character_view::Identity) {
+        self.portrait_subject = self.portrait_bounds.is_some()
+            .then(|| (identity.clone(), self.rendered_frames));
+        self.shadows.set_loaded_sim();
+    }
+
+    /// Draw one isolated headshot for a freshly presented native Sim. The
+    /// main camera, pose, room, presentation target and frame count are untouched.
+    pub(crate) fn queue_editor_portrait(
+        &mut self,
+        cache_root: PathBuf,
+        key: PortraitKey,
+        receipt: &character_view::Receipt,
+        presented: &character_view::Identity,
+        rig: &external_cas_animation::Rig,
+        source_ui: bool,
+    ) -> Result<Option<mpsc::Receiver<Result<Option<crate::hub::source_portrait::Portrait>, String>>>, String> {
+        if self.portrait_attempts.contains(&key)
+            || self.portrait_busy.load(Ordering::Acquire)
+            || self.portrait_subject.as_ref().is_none_or(|(identity, before)| {
+                identity != presented || self.rendered_frames <= *before
+            })
+        {
+            return Ok(None);
+        }
+        let Some(bounds) = self.portrait_bounds else {
+            return Ok(None);
+        };
+        if self.portrait_attempts.len() == 32 {
+            self.portrait_attempts.pop_front();
+        }
+        self.portrait_attempts.push_back(key.clone());
+        let rig_digest = crate::hash_string(&rig.sha256);
+        if !receipt.source_pins.iter().any(|pin| {
+            pin.payload_sha256 == rig_digest
+                && pin.key.parse::<external_cas_assets::ResourceKey>()
+                    .is_ok_and(|key| key.type_id == external_cas_assets::dbpf::RIG)
+        }) {
+            return Err("The portrait rig does not match the displayed Sim source receipt.".into());
+        }
+        let projection = portrait_render::head_projection(rig, bounds)?;
+        let next_serial = self.portrait_serial.checked_add(1)
+            .ok_or("The editor portrait render serial is exhausted.")?;
+        let device = &self.state.device;
+        let surface = SimPortraitTarget::begin(device, key, receipt, presented, self.portrait_serial)?;
+        self.draw_portrait_target(&surface, projection);
+        self.portrait_serial = next_serial;
+
+        let device = device.clone();
+        let queue = self.state.queue.clone();
+        let identity = presented.clone();
+        let source_pins = (source_ui && receipt.age.is_some_and(|age|age!=1)
+            && receipt.selected_form.as_ref().is_some_and(|form|!form.alternate))
+            .then(||receipt.source_pins.clone());
+        let busy = self.portrait_busy.clone();
+        let (send, receive) = mpsc::sync_channel(1);
+        busy.store(true, Ordering::Release);
+        let spawned = std::thread::Builder::new().name("external-cas-editor-portrait".into()).spawn(move || {
+            struct Release(Arc<AtomicBool>);
+            impl Drop for Release {
+                fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+            }
+            let _release = Release(busy);
+            let result = surface.complete(&device, &queue, &identity, next_serial)
+                .and_then(|frame| {
+                    let portrait=source_pins.map(|pins|
+                        crate::hub::source_portrait::Portrait::from_render(&frame,identity,pins));
+                    portrait_cache::store_verified(&cache_root,frame)?;
+                    portrait.transpose()
+                });
+            let _ = send.send(result);
+        });
+        if let Err(error) = spawned {
+            self.portrait_busy.store(false, Ordering::Release);
+            return Err(error.to_string());
+        }
+        Ok(Some(receive))
+    }
+
+    fn draw_portrait_target(&self, surface: &SimPortraitTarget, projection: [[f32; 4]; 4]) {
+        let device = &self.state.device;
+        let depth = target(device, surface.dimensions(), true).0;
+        let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("CAS isolated portrait camera"),
+            contents: bytemuck::cast_slice(&projection),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let model = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("CAS isolated portrait bind transform"),
+            contents: bytemuck::cast_slice(&IDENTITY),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        // The landmarks and geometry share the prepared bind pose. Animation
+        // and user orbit cannot move the crop onto the body.
+        let palette = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("CAS isolated portrait rest palette"),
+            contents: bytemuck::cast_slice(&[IDENTITY; 256]),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let scene = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("CAS isolated portrait geometry bindings"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: palette.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: model.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.lighting_buffer.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("CAS editor-only headshot draw"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("CAS isolated headshot"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: surface.view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            self.draw_subject(&mut pass, &scene);
+        }
+        self.state.queue.submit([encoder.finish()]);
+    }
+
+    fn draw_subject(&self, pass: &mut wgpu::RenderPass<'_>, scene: &wgpu::BindGroup) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, scene, &[]);
+        for part in &self.parts {
+            if part.color_shift[3] < 1. {
+                continue;
+            }
+            pass.set_bind_group(1, &part.material, &[]);
+            pass.set_vertex_buffer(0, part.vertices.slice(..));
+            pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..part.count, 0, 0..1);
+        }
+        // Explicit opacity preview. Full source material-family and
+        // per-triangle transparency ordering remain separate fidelity gates.
+        pass.set_pipeline(&self.translucent_pipeline);
+        for part in &self.parts {
+            if part.color_shift[3] >= 1. {
+                continue;
+            }
+            pass.set_bind_group(1, &part.material, &[]);
+            pass.set_vertex_buffer(0, part.vertices.slice(..));
+            pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..part.count, 0, 0..1);
+        }
     }
 
     pub fn render(&mut self, size: [u32; 2]) -> Result<(), String> {
@@ -998,7 +1362,7 @@ impl Viewport {
                     self.texture_id,
                 );
         }
-        let mut matrix = self.camera.matrix(size[0] as f32 / size[1] as f32)?;
+        let mut matrix = self.camera.for_ui(size, self.source_area)?.matrix(size[0] as f32 / size[1] as f32)?;
         for column in &mut matrix {
             column[0] += self.framing_offset * column[3];
         }
@@ -1015,6 +1379,19 @@ impl Viewport {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("CAS viewport commands"),
                 });
+        self.shadows.encode(
+            &preview_shadow::Inputs {
+                device: &self.state.device,
+                queue: &self.state.queue,
+                camera: &self.camera_buffer,
+                scene: &self.scene_binding,
+                scene_layout: &self.pipeline.get_bind_group_layout(0),
+                materials: &self.material_layout,
+                parts: &self.parts,
+            },
+            &mut encoder,
+            self.model_yaw,
+        );
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("CAS viewport"),
@@ -1055,33 +1432,26 @@ impl Viewport {
                     pass.draw_indexed(0..part.count, 0, 0..1);
                 }
             }
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.scene_binding, &[]);
-            for part in &self.parts {
-                if part.color_shift[3] < 1. {
-                    continue;
-                }
-                pass.set_bind_group(1, &part.material, &[]);
-                pass.set_vertex_buffer(0, part.vertices.slice(..));
-                pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..part.count, 0, 0..1);
-            }
-            // Explicit opacity preview. Full source material-family and
-            // per-triangle transparency ordering remain separate fidelity gates.
-            pass.set_pipeline(&self.translucent_pipeline);
-            for part in &self.parts {
-                if part.color_shift[3] >= 1. {
-                    continue;
-                }
-                pass.set_bind_group(1, &part.material, &[]);
-                pass.set_vertex_buffer(0, part.vertices.slice(..));
-                pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..part.count, 0, 0..1);
-            }
+            self.shadows.draw(&mut pass);
+            self.draw_subject(&mut pass, &self.scene_binding);
         }
         self.state.queue.submit([encoder.finish()]);
         self.rendered_frames += 1;
         Ok(())
+    }
+    /// Actual viewport projection for original world-bound UI controls. The
+    /// caller converts the screen fraction through the source stage transform.
+    /// Share the GPU's pivot and yaw with scene-bound controls.
+    pub(crate) fn model_world(&self, point:[f64;3])->[f64;3] {
+        let model=appearance_matrix(self.model_yaw,self.model_pivot);
+        std::array::from_fn(|row| f64::from(model[3][row])+
+            (0..3).map(|axis| f64::from(model[axis][row])*point[axis]).sum::<f64>())
+    }
+    pub(crate) fn project_world(&self,point:[f64;3])->Result<Option<[f64;2]>,String>{
+        projected_screen_fraction(self.camera.for_ui(self.size,self.source_area)?,self.framing_offset,point,self.size)
+    }
+    pub(crate) fn project_world_with_view_offset(&self,point:[f64;3],offset:[f64;3])->Result<Option<[f64;2]>,String>{
+        projected_screen_fraction_with_view_offset(self.camera.for_ui(self.size,self.source_area)?,self.framing_offset,point,offset,self.size)
     }
 }
 impl Drop for Viewport {
@@ -1125,6 +1495,55 @@ mod tests {
                 old.map(|v| v.map(f32::to_bits))
             );
         }
+    }
+    #[test]
+    fn world_bound_controls_follow_rendered_camera_aspect_and_homogeneous_offset() {
+        let source=Camera::from_source_profile(external_cas_scene::cas_camera::SourceCasCameraProfile{
+            target:[1.,2.,3.],fov_degrees:50.,distance:4.,orbital_rotation_degrees:90.,pitch_degrees:5.,
+        }).unwrap();
+        for camera in [Camera::default(),source] {
+          let target=camera.target.map(f64::from);
+          for size in [[1440,900],[900,1440],[3840,1080]] {
+            let right=projected_screen_fraction_with_view_offset(camera,0.,target,[0.15,0.,0.],size).unwrap().unwrap();
+            let left=projected_screen_fraction_with_view_offset(camera,0.,target,[-0.15,0.,0.],size).unwrap().unwrap();
+            assert!(right[0]>0.5 && left[0]<0.5);
+            assert!((right[0]+left[0]-1.).abs()<1e-6);
+            let up=projected_screen_fraction_with_view_offset(camera,0.,target,[0.,0.15,0.],size).unwrap().unwrap();
+            assert!(up[1]<0.5);
+            let point=projected_screen_fraction(camera,0.,target,size).unwrap().unwrap();
+            assert!((point[0]-0.5).abs()<1e-6&&(point[1]-0.5).abs()<1e-6);
+            let shifted=projected_screen_fraction(camera,0.2,target,size).unwrap().unwrap();
+            assert!((shifted[0]-0.6).abs()<1e-6&&(shifted[1]-0.5).abs()<1e-6);
+          }
+        }
+        let camera=Camera::default();let target=camera.target.map(f64::from);
+        let behind=[target[0],target[1]+f64::from(camera.distance*camera.pitch.sin()*2.),target[2]+f64::from(camera.distance*camera.pitch.cos()*2.)];
+        assert!(projected_screen_fraction(camera,0.,behind,[1440,900]).unwrap().is_none());
+        assert!(projected_screen_fraction(camera,0.,[f64::NAN,0.,0.],[1440,900]).is_err());
+        assert!(projected_screen_fraction(camera,0.,target,[0,900]).is_err());
+    }
+    #[test]
+    fn original_menu_camera_pan_is_temporary_and_tracks_overlay_projection() {
+        use external_cas_room::SourceUiCameraArea::*;
+        let camera = Camera { source_cas: true, ..Camera::default() };
+        let target=camera.target.map(f64::from);
+        for size in [[2560,1385], [1400,840]] {
+            let at = |area| {
+                let framed=camera.for_ui(size,area).unwrap();
+                let point=projected_screen_fraction(framed,0.,target,size).unwrap().unwrap();
+                let anchor=projected_screen_fraction_with_view_offset(framed,0.,target,[0.;3],size).unwrap().unwrap();
+                assert_eq!(point,anchor);
+                point[0]*f64::from(size[0])
+            };
+            let center=at(None);
+            for _ in 0..4 {
+                assert!((at(Some(Personality))-center-130.).abs()<0.005);
+                assert!((at(Some(ClothingCatalog))-center+125.).abs()<0.005);
+                assert_eq!(at(None),center);
+            }
+        }
+        assert!(camera.for_ui([250,800],Some(ClothingCatalog)).is_err());
+        assert_eq!(Camera::default().for_ui([2560,1385],Some(Personality)).unwrap().target,camera.target);
     }
     #[test]
     fn frame_projects_center_inside_frustum_and_preserves_depth_order() {

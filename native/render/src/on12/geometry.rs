@@ -1,4 +1,4 @@
-//! Original VS924-compatible attribute storage. Native deformation eligibility,
+//! Original VS924/VS978-compatible attribute storage. Native deformation eligibility,
 //! grouping, stage choice and final material assembly remain caller contracts.
 use super::*;
 use external_cas_animation::Rig;
@@ -196,7 +196,11 @@ impl OriginalShaderBridge {
         program: &OriginalProgram,
         packet: &EncodedCasMesh,
     ) -> Result<OriginalMesh> {
-        if program.vertex.source_sha256 != CAS_NORMAL_SKINNING_VERTEX_SHA256 {
+        let specular_pair = program.vertex.source_reference == 978
+            && program.vertex.source_sha256 == crate::specular::VERTEX_SHA256
+            && program.pixel.source_reference == 3073
+            && program.pixel.source_sha256 == crate::specular::PIXEL_SHA256;
+        if program.vertex.source_sha256 != CAS_NORMAL_SKINNING_VERTEX_SHA256 && !specular_pair {
             return Err("Encoded CAS packet belongs to another original vertex program".into());
         }
         self.create_mesh(

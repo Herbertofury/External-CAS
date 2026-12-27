@@ -1,0 +1,127 @@
+{
+  "own_numeric_fixtures": true,
+  "case_count": 24,
+  "original_instructions": 264,
+  "cases": [
+    {
+      "selected_alternate": false,
+      "active_occult_type": 0,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 1,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 2,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 4,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 8,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 16,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 32,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 64,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 256,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 2147483647,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 2147483648,
+      "expected": 0
+    },
+    {
+      "selected_alternate": false,
+      "active_occult_type": 4294967295,
+      "expected": 0
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 0,
+      "expected": 0
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 1,
+      "expected": 1
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 2,
+      "expected": 2
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 4,
+      "expected": 4
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 8,
+      "expected": 8
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 16,
+      "expected": 16
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 32,
+      "expected": 32
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 64,
+      "expected": 64
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 256,
+      "expected": 256
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 2147483647,
+      "expected": 2147483647
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 2147483648,
+      "expected": -2147483648
+    },
+    {
+      "selected_alternate": true,
+      "active_occult_type": 4294967295,
+      "expected": -1
+    }
+  ]
+}

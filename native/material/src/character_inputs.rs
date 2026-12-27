@@ -24,6 +24,12 @@ pub struct DecodedMaterialPlane {
     /// Original RLES bytes remain in source; these auxiliary streams are not
     /// reconstructed from the displayable RGBA image.
     pub uninterpreted_auxiliary_streams:bool,
+    pub rles_layout: Vec<texture::RlesMipLayout>,
+}
+impl DecodedMaterialPlane {
+    fn charged_bytes(&self) -> u64 {
+        self.pixels.rgba.len() as u64 + texture::rles_layout_bytes(&self.rles_layout)
+    }
 }
 #[derive(Clone,Debug)]
 pub struct MaterialPlaneInput {
@@ -58,6 +64,7 @@ pub struct MeshMaterialInputs {
     pub material:Option<Arc<crate::geom_material::GeomMaterial>>,
     pub reference_normal_key:Option<ResourceKey>,
     pub reference_emission_key:Option<ResourceKey>,
+    pub reference_specular_key:Option<ResourceKey>,
     pub issues:Vec<String>,
 }
 #[derive(Clone,Debug)]
@@ -95,13 +102,18 @@ pub(crate) fn decode_source(source:Arc<ResourceObservation>,remaining:u64,cancel
     check(cancel)?;let raw=source.bytes.as_ref().ok_or_else(||source.error.clone().unwrap_or("Material image unresolved".into()))?;
     let (width,height)=extent(raw)?;let bytes=(width as u64).checked_mul(height as u64).and_then(|n|n.checked_mul(4)).ok_or("Material image extent overflow")?;
     if bytes>remaining{return Err(format!("Material decoded-plane budget: requires{bytes}, remaining{remaining}"))}
-    let auxiliary=raw.get(4..8)==Some(b"RLES");
+    let auxiliary=raw.get(..8)==Some(b"DXT5RLES");
+    let mut rles_layout = Vec::new();
     let (w,h,rgba,warnings)=if source.key.type_id==0x2bc04edf {
         let image=external_cas_assets::lrle::decode_lrle_cancellable(raw,ReadLimits{max_resource_bytes:remaining.max(raw.len()as u64)},cancel).map_err(|e|e.to_string())?;
         (image.width,image.height,image.rgba,vec![])
+    }else if auxiliary {
+        let (image, layout) = texture::decode_rles_input(raw, remaining - bytes)?;
+        rles_layout = layout;
+        (image.width, image.height, image.rgba, image.warnings)
     }else{let image=texture::decode(raw)?;(image.width,image.height,image.rgba,image.warnings)};
     if (w,h)!=(width,height){return Err("Decoded image dimensions differ from preflight".into())}
-    check(cancel)?;Ok(DecodedMaterialPlane{source,pixels:Pixels::new(w,h,rgba,remaining).map_err(|e|e.to_string())?,warnings,uninterpreted_auxiliary_streams:auxiliary})
+    check(cancel)?;Ok(DecodedMaterialPlane{source,pixels:Pixels::new(w,h,rgba,remaining).map_err(|e|e.to_string())?,warnings,uninterpreted_auxiliary_streams:auxiliary,rles_layout})
 }
 pub fn resolve_character_material_inputs<'a>(plan:&CharacterPlan,catalog:&'a Catalog,policy:Option<&ScopePolicy<'a>>,cancel:&AtomicBool,progress:impl FnMut(String))->Result<CharacterMaterialInputs,String>{
     resolve_character_material_inputs_with_limits(plan,catalog,policy,cancel,progress,&MaterialInputLimits::default())
@@ -124,13 +136,25 @@ pub fn resolve_character_material_inputs_with_limits<'a>(plan:&CharacterPlan,cat
         if let Some(source)=&part.source{if seen.insert(source.key){output.source_pins.push(source.clone())}}
         for (mesh_index,mesh) in part.meshes.iter().enumerate(){
             if seen.insert(mesh.key){output.source_pins.push(mesh.source.clone())}
-            let mut observed=MeshMaterialInputs{mesh_index,key:mesh.key,shader_hash:mesh.native_rest.as_ref().map(|g|g.shader),source:mesh.source.clone(),material:None,reference_normal_key:None,reference_emission_key:None,issues:vec![]};
+            let mut observed=MeshMaterialInputs{mesh_index,key:mesh.key,shader_hash:mesh.native_rest.as_ref().map(|g|g.shader),source:mesh.source.clone(),material:None,reference_normal_key:None,reference_emission_key:None,reference_specular_key:None,issues:vec![]};
             if let Some(geometry)=&mesh.native_rest {
                 if mesh.source.bytes.as_deref()!=Some(geometry.original.as_slice()){observed.issues.push("GEOM parsed bytes differ from immutable source pin; material parse refused".into())}
                 else if !geometry.material.is_empty(){match crate::geom_material::GeomMaterial::parse(&geometry.material){
                     Ok(material)=>{
                         observed.issues.extend(material.issues.iter().cloned());
-                        for (hash,target) in [(0x6e56548a,&mut observed.reference_normal_key),(0xf303d152,&mut observed.reference_emission_key)]{match material.reference_texture_key(hash,&geometry.references){Ok(key)=>*target=key,Err(e)=>observed.issues.push(e)}}
+                        for (hash, target) in [
+                            (0x6e56548a, &mut observed.reference_normal_key),
+                            (0xf303d152, &mut observed.reference_emission_key),
+                            (0xad528a60, &mut observed.reference_specular_key),
+                        ] {
+                            match material.reference_texture_key(hash, &geometry.references) {
+                                Ok(key) => *target = key,
+                                Err(issue) => observed.issues.push(issue),
+                            }
+                        }
+                        if observed.reference_specular_key.is_some() && observed.reference_specular_key != casp.and_then(|p| p.specular) {
+                            observed.issues.push("GEOM and CASP declare different SpecularMap TGIs; stage-4 assembly remains unresolved".into());
+                        }
                         if observed.reference_normal_key.is_some()&&observed.reference_normal_key!=casp.and_then(|c|c.normal){observed.issues.push("Source-tool GEOM normal reference differs from declared CASP normal; native precedence is unqualified".into())}
                         observed.material=Some(Arc::new(material));
                     },Err(error)=>observed.issues.push(error),
@@ -149,7 +173,7 @@ pub fn resolve_character_material_inputs_with_limits<'a>(plan:&CharacterPlan,cat
             if changed{entry.issues.push("Material source differs from the immutable character plan; no changed-source image accepted".into())}
             else if count>limits.max_planes{entry.issues.push("Declared material-plane count exceeds budget; observation retained without decode".into())}
             else {
-                if !decoded.contains_key(&key){let result=decode_source(source,limits.max_decoded_bytes.saturating_sub(output.decoded_bytes),cancel).map(Arc::new);if let Ok(image)=&result{output.decoded_bytes+=image.pixels.rgba.len()as u64;}decoded.insert(key,result);}
+                if !decoded.contains_key(&key){let result=decode_source(source,limits.max_decoded_bytes.saturating_sub(output.decoded_bytes),cancel).map(Arc::new);if let Ok(image)=&result{output.decoded_bytes+=image.charged_bytes();}decoded.insert(key,result);}
                 match &decoded[&key]{Ok(image)=>{entry.issues.extend(image.warnings.iter().cloned());entry.decoded=Some(image.clone());},Err(error)=>entry.issues.push(error.clone())}
             }
             current.planes.push(entry);
@@ -162,6 +186,24 @@ pub fn resolve_character_material_inputs_with_limits<'a>(plan:&CharacterPlan,cat
     match ambient{Ok(ambient)=>{output.decoded_bytes+=ambient.image.pixels.rgba.len()as u64;if seen.insert(ambient.image.source.key){output.source_pins.push(ambient.image.source.clone())}output.globals.ambient=Some(ambient);output.unresolved_global_bindings.retain(|b|b.parameter_hash!=0xe02df0f4);},Err(error)=>output.globals.issues.push(format!("CASAmbientIntensityTexture: {error}"))}
     if limits.max_decoded_bytes.saturating_sub(output.decoded_bytes)<1024{output.globals.issues.push("SkinDetailHSL: remaining decoded budget is smaller than the native lookup".into())}
     else{match crate::native_globals::resolve_native_tone_lookup(plan,catalog,policy,cancel){Ok(lookup)=>{output.decoded_bytes+=lookup.lookup.bgra.len()as u64;if seen.insert(lookup.source.key){output.source_pins.push(lookup.source.clone())}output.globals.tone_lookup=Some(lookup);output.unresolved_global_bindings.retain(|b|b.parameter_hash!=0x3c410f96);},Err(error)=>output.globals.issues.push(format!("SkinDetailHSL: {error}"))}}
+    if output.parts.iter().any(|part| !part.excluded_by_reference && part.planes.iter().any(|plane| plane.role == "specular")) {
+        output.issues.push("Native stage-4 SpecularMap layer assembly remains unresolved".into());
+        output.unresolved_global_bindings.push(UnresolvedGlobalBinding {
+            parameter_name: "CubeMapTex",
+            parameter_hash: 0xc094259f,
+            sampling_contract: "SimSkinCAS PS3073: reflected view direction, source sampler state 9",
+            reason: "The active scene cubemap binding remains unresolved".into(),
+        });
+        match crate::specular_cube::resolve_sim_cube_source_with_budget(catalog, policy, limits.max_source_bytes, cancel) {
+            Ok(cube) => {
+                if seen.insert(cube.source().key) {
+                    output.source_pins.push(cube.source().clone());
+                }
+                output.globals.sim_cube_source = Some(cube);
+            }
+            Err(issue) => output.globals.issues.push(format!("Installed TmpSimCubeMap_c: {issue}")),
+        }
+    }
     check(cancel)?;Ok(output)
 }
 #[cfg(test)]mod tests{

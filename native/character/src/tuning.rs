@@ -2,6 +2,7 @@
 //! Selective combined XML/shared-reference observation. Scales are observed
 //! asset values; native context/precedence qualification is never inferred.
 use crate::*;
+use crate::tuning_budget as heap;
 use quick_xml::{events::Event, Reader, XmlVersion};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Default)]
@@ -50,10 +51,11 @@ pub(crate) type NodeInput = (Vec<Node>, Vec<(usize, String)>, Vec<usize>, bool);
 fn invalid(s: impl Into<String>) -> CharacterError {
     CharacterError::Invalid(s.into())
 }
-fn attrs(e: &quick_xml::events::BytesStart<'_>) -> Result<BTreeMap<String, String>> {
+fn attrs_budget(e:&quick_xml::events::BytesStart<'_>,budget:Option<&heap::Account>)->Result<BTreeMap<String,String>>{
     let mut out = BTreeMap::new();
     for a in e.attributes() {
         let a = a.map_err(|e| invalid(e.to_string()))?;
+        heap::charge(budget,a.key.as_ref().len().saturating_mul(3).saturating_add(a.value.len().saturating_mul(4)).saturating_add(512))?;
         let name = a.key.as_ref().to_string();
         let value = a
             .normalized_value(XmlVersion::Implicit1_0)
@@ -73,10 +75,15 @@ fn expand(
     visits: &mut usize,
     depth: usize,
 ) -> Result<Expanded> {
+    expand_budget(id,nodes,shared,path,visits,depth,None,None)
+}
+fn expand_budget(id:usize,nodes:&[Node],shared:&BTreeMap<String,Vec<usize>>,path:&mut BTreeSet<usize>,visits:&mut usize,depth:usize,budget:Option<&heap::Account>,cancel:Option<&AtomicBool>)->Result<Expanded>{
     if depth > 64 || *visits >= 100000 {
         return Err(invalid("Tuning expansion budget"));
     }
     *visits += 1;
+    if *visits%256==0 {if let Some(cancel)=cancel {check(cancel)?;}}
+    heap::charge(budget,128)?;
     if !path.insert(id) {
         return Err(invalid("Tuning shared/node cycle"));
     }
@@ -92,8 +99,9 @@ fn expand(
         if targets.len() != 1 {
             return Err(invalid("Duplicate shared reference ID"));
         }
-        let mut target = expand(targets[0], nodes, shared, path, visits, depth + 1)?;
+        let mut target = expand_budget(targets[0], nodes, shared, path, visits, depth + 1,budget,cancel)?;
         if let Some(name) = node.attrs.get("n") {
+            heap::string(budget,name.len().saturating_add(256))?;
             target.attrs.entry("n".into()).or_insert(name.clone());
         }
         target
@@ -101,15 +109,14 @@ fn expand(
         if !node.text.trim().is_empty() && !node.children.is_empty() {
             return Err(invalid("Mixed tuning text/children is unqualified"));
         }
+        heap::charge(budget,std::mem::size_of::<Expanded>()+128)?;heap::string(budget,node.tag.len())?;heap::string(budget,node.text.len())?;heap::attrs(budget,&node.attrs)?;
+        let mut children=if budget.is_some(){Vec::new()}else{Vec::with_capacity(node.children.len())};heap::reserve(budget,&mut children,node.children.len())?;
+        for child in &node.children{children.push(expand_budget(*child,nodes,shared,path,visits,depth+1,budget,cancel)?);}
         Expanded {
             tag: node.tag.clone(),
             attrs: node.attrs.clone(),
             text: node.text.clone(),
-            children: node
-                .children
-                .iter()
-                .map(|i| expand(*i, nodes, shared, path, visits, depth + 1))
-                .collect::<Result<Vec<_>>>()?,
+            children,
         }
     };
     path.remove(&id);
@@ -268,6 +275,9 @@ pub(crate) fn read_combined_xml_nodes(
     cancel: &AtomicBool,
     allow_standalone: bool,
 ) -> Result<NodeInput> {
+    read_combined_xml_nodes_budget(bytes,classes,cancel,allow_standalone,None)
+}
+pub(crate) fn read_combined_xml_nodes_budget(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,allow_standalone:bool,budget:Option<&heap::Account>)->Result<NodeInput>{
     check(cancel)?;
     if bytes.len() > 32 * 1024 * 1024 {
         return Err(CharacterError::Unsupported(
@@ -282,7 +292,9 @@ pub(crate) fn read_combined_xml_nodes(
     let mut events = 0usize;
     let mut text_bytes = 0usize;
     let mut top = None;
+    let mut owned=0usize;
     loop {
+        let mark=heap::mark(budget);let before_owned=owned;
         events += 1;
         if events > 6_000_000 {
             return Err(invalid("Combined XML event budget"));
@@ -294,13 +306,14 @@ pub(crate) fn read_combined_xml_nodes(
         let empty = matches!(&event, Event::Empty(_));
         match event {
             Event::Start(e) | Event::Empty(e) => {
+                heap::string(budget,e.name().as_ref().len().saturating_mul(3))?;
                 let tag = e.name().as_ref().to_string();
-                let attributes = attrs(&e)?;
+                let attributes = attrs_budget(&e,budget)?;
                 if stack.is_empty() {
                     if top.is_some() {
                         return Err(invalid("Multiple combined XML roots"));
                     }
-                    top = Some(tag.clone());
+                    heap::string(budget,tag.len())?;owned=owned.saturating_add(tag.len()+128);top = Some(tag.clone());
                 }
                 let parent = stack.last().and_then(|v| v.1);
                 let direct_group =
@@ -316,6 +329,7 @@ pub(crate) fn read_combined_xml_nodes(
                         return Err(invalid("Selective combined node budget"));
                     }
                     let id = nodes.len();
+                    let before=heap::vec_owned(&nodes);heap::reserve(budget,&mut nodes,1)?;heap::string(budget,tag.len())?;heap::attrs(budget,&attributes)?;if budget.is_some(){owned=owned.saturating_add(heap::vec_owned(&nodes).saturating_sub(before)).saturating_add(tag.len()+128).saturating_add(heap::attrs_owned(&attributes));}
                     nodes.push(Node {
                         tag: tag.clone(),
                         attrs: attributes.clone(),
@@ -323,12 +337,14 @@ pub(crate) fn read_combined_xml_nodes(
                         children: vec![],
                     });
                     if let Some(parent) = parent {
-                        nodes[parent].children.push(id);
+                        let before=heap::vec_owned(&nodes[parent].children);heap::reserve(budget,&mut nodes[parent].children,1)?;owned=owned.saturating_add(heap::vec_owned(&nodes[parent].children).saturating_sub(before));nodes[parent].children.push(id);
                     }
                     if direct_group {
-                        groups.push(id);
+                        let before=heap::vec_owned(&groups);heap::reserve(budget,&mut groups,1)?;owned=owned.saturating_add(heap::vec_owned(&groups).saturating_sub(before));groups.push(id);
                     }
                     if record {
+                        let before=heap::vec_owned(&roots);heap::reserve(budget,&mut roots,1)?;owned=owned.saturating_add(heap::vec_owned(&roots).saturating_sub(before));
+                        if let Some(namespace)=stack.last().and_then(|v|v.2.as_ref()).or_else(||attributes.get("i")){heap::string(budget,namespace.len())?;owned=owned.saturating_add(namespace.len()+128);}
                         roots.push((
                             id,
                             stack.last().and_then(|v| v.2.clone()).or_else(||attributes.get("i").cloned()).unwrap_or_default(),
@@ -339,6 +355,7 @@ pub(crate) fn read_combined_xml_nodes(
                     None
                 };
                 let namespace = if tag == "R" {
+                    if let Some(value)=attributes.get("n"){heap::string(budget,value.len())?;}
                     attributes.get("n").cloned()
                 } else {
                     None
@@ -347,36 +364,37 @@ pub(crate) fn read_combined_xml_nodes(
                     if stack.len() >= 64 {
                         return Err(invalid("Combined XML depth budget"));
                     }
-                    stack.push((tag, id, namespace));
+                    let before=heap::vec_owned(&stack);heap::reserve(budget,&mut stack,1)?;owned=owned.saturating_add(heap::vec_owned(&stack).saturating_sub(before)).saturating_add(heap::text_owned(&tag)).saturating_add(namespace.as_ref().map_or(0,heap::text_owned));stack.push((tag, id, namespace));
                 }
             }
             Event::End(e) => {
-                let tag = e.name().as_ref().to_string();
-                let (last, _, _) = stack
+                heap::string(budget,e.name().as_ref().len().saturating_mul(3))?;let tag = e.name().as_ref().to_string();
+                let (last, _, namespace) = stack
                     .pop()
                     .ok_or_else(|| invalid("Unexpected XML closing element"))?;
+                owned=owned.saturating_sub(heap::text_owned(&last).saturating_add(namespace.as_ref().map_or(0,heap::text_owned)));
                 if tag != last {
                     return Err(invalid("Mismatched XML closing element"));
                 }
             }
             Event::Text(t) => {
                 if let Some(id) = stack.last().and_then(|v| v.1) {
-                    let text = t.xml10_content();
+                    heap::string(budget,t.len().saturating_mul(4))?;let text = t.xml10_content();
                     text_bytes += text.len();
                     if text_bytes > 64 * 1024 * 1024 || nodes[id].text.len() + text.len() > 65536 {
                         return Err(invalid("Tuning text budget"));
                     }
-                    nodes[id].text.push_str(&text);
+                    let before=heap::text_owned(&nodes[id].text);heap::push_text(budget,&mut nodes[id].text,&text)?;owned=owned.saturating_add(heap::text_owned(&nodes[id].text).saturating_sub(before));
                 }
             }
             Event::CData(t) => {
                 if let Some(id) = stack.last().and_then(|v| v.1) {
-                    let text = t.xml10_content();
+                    heap::string(budget,t.len().saturating_mul(4))?;let text = t.xml10_content();
                     text_bytes += text.len();
                     if text_bytes > 64 * 1024 * 1024 {
                         return Err(invalid("Tuning text budget"));
                     }
-                    nodes[id].text.push_str(&text);
+                    let before=heap::text_owned(&nodes[id].text);heap::push_text(budget,&mut nodes[id].text,&text)?;owned=owned.saturating_add(heap::text_owned(&nodes[id].text).saturating_sub(before));
                 }
             }
             Event::GeneralRef(r) => {
@@ -395,6 +413,7 @@ pub(crate) fn read_combined_xml_nodes(
             Event::Eof => break,
             _ => {}
         }
+        heap::finish(budget,mark,before_owned,owned)?;
     }
     check(cancel)?;
     let standalone=allow_standalone && top.as_deref()==Some("I");
@@ -472,7 +491,23 @@ pub fn inspect_combined_classes(
 pub fn inspect_tuning_classes(bytes:&[u8],classes:&[&str],cancel:&AtomicBool)->Result<CombinedClassInspection>{
     inspect_classes_inner(bytes,classes,cancel,true)
 }
+/// Composable bound includes parser scratch, cloned strings, selected trees and
+/// every shared-reference expansion. The charge is conservative and can be
+/// added to the caller's other retained source/geometry allocations.
+pub fn inspect_combined_classes_with_budget(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,max_heap_bytes:usize)->Result<(CombinedClassInspection,usize)>{
+    inspect_budgeted(bytes,classes,cancel,false,max_heap_bytes)
+}
+pub fn inspect_tuning_classes_with_budget(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,max_heap_bytes:usize)->Result<(CombinedClassInspection,usize)>{
+    inspect_budgeted(bytes,classes,cancel,true,max_heap_bytes)
+}
+fn inspect_budgeted(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,standalone:bool,max_heap_bytes:usize)->Result<(CombinedClassInspection,usize)>{
+    check(cancel)?;if max_heap_bytes<1024{return Err(invalid("Tuning inspection heap budget exceeded"))}let account=heap::account(max_heap_bytes);heap::charge(Some(&account),1024)?;
+    let result=inspect_classes_inner_budget(bytes,classes,cancel,standalone,Some(&account))?;let used=account.borrow().peak;Ok((result,used))
+}
 fn inspect_classes_inner(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,allow_standalone:bool)->Result<CombinedClassInspection>{
+    inspect_classes_inner_budget(bytes,classes,cancel,allow_standalone,None)
+}
+fn inspect_classes_inner_budget(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,allow_standalone:bool,budget:Option<&heap::Account>)->Result<CombinedClassInspection>{
     if classes.is_empty()
         || classes.len() > 32
         || classes
@@ -482,9 +517,9 @@ fn inspect_classes_inner(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,allow_st
         return Err(invalid("Combined class selector bound"));
     }
     let (nodes, roots, groups, standalone) = if bytes.starts_with(b"DATA") {
-        crate::packed::read_combined_data_nodes(bytes, classes, cancel)?
+        crate::packed::read_combined_data_nodes_budget(bytes, classes, cancel,budget.cloned())?
     } else {
-        read_combined_xml_nodes(bytes, classes, cancel,allow_standalone)?
+        read_combined_xml_nodes_budget(bytes, classes, cancel,allow_standalone,budget)?
     };
     let mut out = CombinedClassInspection {
         records: vec![],
@@ -494,14 +529,15 @@ fn inspect_classes_inner(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,allow_st
     };
     let mut shared: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     if groups.len() != 1 && !standalone {
-        out.issues
+        heap::reserve(budget,&mut out.issues,1)?;heap::string(budget,128)?;out.issues
             .push("Combined input requires exactly one shared group".into());
     } else if !standalone {
         for child in &nodes[groups[0]].children {
             if let Some(x) = nodes[*child].attrs.get("x") {
-                shared.entry(x.clone()).or_default().push(*child);
+                heap::string(budget,x.len())?;heap::charge(budget,256)?;
+                let values=shared.entry(x.clone()).or_default();heap::reserve(budget,values,1)?;values.push(*child);
             } else {
-                out.issues.push("Shared child without x ID".into());
+                heap::reserve(budget,&mut out.issues,1)?;heap::string(budget,128)?;out.issues.push("Shared child without x ID".into());
             }
         }
     }
@@ -509,13 +545,14 @@ fn inspect_classes_inner(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,allow_st
     for (id, resource_namespace) in roots {
         check(cancel)?;
         let result =
-            expand(id, &nodes, &shared, &mut BTreeSet::new(), &mut 0, 0).and_then(|root| {
+            expand_budget(id, &nodes, &shared, &mut BTreeSet::new(), &mut 0, 0,budget,if budget.is_some(){Some(cancel)}else{None}).and_then(|root| {
                 let instance = root
                     .attrs
                     .get("s")
                     .ok_or_else(|| invalid("Tuning instance absent"))?
                     .parse::<u64>()
                     .map_err(|_| invalid("Tuning instance is not decimal uint64"))?;
+                if let Some(class)=root.attrs.get("c"){heap::string(budget,class.len())?;}
                 let class = root
                     .attrs
                     .get("c")
@@ -529,8 +566,8 @@ fn inspect_classes_inner(bytes:&[u8],classes:&[&str],cancel:&AtomicBool,allow_st
                 })
             });
         match result {
-            Ok(record) => out.records.push(record),
-            Err(e) => out.issues.push(format!("Class record unresolved: {e}")),
+            Ok(record) => {heap::reserve(budget,&mut out.records,1)?;out.records.push(record)},
+            Err(e) => {if heap::is_budget(&e)||matches!(e,CharacterError::Cancelled){return Err(e)}heap::reserve(budget,&mut out.issues,1)?;heap::string(budget,131072)?;out.issues.push(format!("Class record unresolved: {e}"))},
         }
     }
     Ok(out)

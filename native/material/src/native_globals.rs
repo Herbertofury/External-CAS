@@ -13,6 +13,7 @@ pub struct NativeAmbientInput {pub context:u32,pub image:Arc<DecodedMaterialPlan
 pub struct NativeGlobalMaterialInputs {
     pub ambient:Option<NativeAmbientInput>,
     pub tone_lookup:Option<NativeToneLookup>,
+    pub sim_cube_source:Option<crate::specular_cube::SpecularCubeSource>,
     pub issues:Vec<String>,
 }
 #[derive(Clone,Debug)]

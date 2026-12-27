@@ -1,6 +1,7 @@
 use external_cas_assets::PackageIndex;
 use external_cas_fidelity::{
     GfxMovie,
+    installed::PinnedAtlasProvider,
     runtime_assets::{self, RuntimeFont},
     symbol_raster::AtlasPresentation,
 };
@@ -113,6 +114,8 @@ fn tag(out: &mut Vec<u8>, code: u16, payload: &[u8]) {
 }
 pub fn adapt(
     index: &PackageIndex,
+    movie_provider: Option<&PackageIndex>,
+    supplements: &[PinnedAtlasProvider<'_>],
     raw: &[u8],
     cancel: &AtomicBool,
 ) -> Result<
@@ -125,8 +128,10 @@ pub fn adapt(
 > {
     let prepared = external_cas_fidelity::runtime::prepare_swf_movie(raw)?;
     let movie = GfxMovie::inspect(&prepared.runtime_bytes).map_err(|e| e.to_string())?;
-    let assets = runtime_assets::load(
+    let assets = runtime_assets::load_with_supplements(
         index,
+        movie_provider,
+        supplements,
         &movie,
         AtlasPresentation::RedLuminanceGreenAlpha,
         cancel,

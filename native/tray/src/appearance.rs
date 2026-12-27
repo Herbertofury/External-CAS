@@ -172,16 +172,8 @@ impl SimAppearance {
 }
 impl ProjectDraft {
     pub fn appearance(&self) -> Result<Vec<SimAppearance>> {
-        let mut result = Vec::new();
-        for doc in self.documents() {
-            if !matches!(doc.summary, DocumentSummary::Household(_)) {
-                continue;
-            }
-            for (sim_index, raw) in doc.native_sims()?.into_iter().enumerate() {
-                result.push(parse_sim_appearance(sim_index, raw)?);
-            }
-        }
-        Ok(result)
+        self.native_sims()?.into_iter().enumerate()
+            .map(|(sim_index, raw)| parse_sim_appearance(sim_index, raw)).collect()
     }
 }
 fn u32_field(f: &[Field<'_>], n: u32) -> Result<Option<u32>> {
@@ -319,8 +311,14 @@ fn outfits(f: &[Field<'_>]) -> Result<Vec<OutfitAppearance>> {
         let category = u32_field(&f, 2)?;
         let category_index = *categories.entry(category.unwrap_or(0)).or_insert(0usize);
         *categories.get_mut(&category.unwrap_or(0)).unwrap() += 1;
-        let parts = uints(&fields(required_blob(&f, 5)?)?, 1, u64::MAX, true)?;
-        let bodies = uints(&fields(required_blob(&f, 7)?)?, 1, u32::MAX as u64, false)?;
+        let parts = unique(&f, 5)?
+            .map(|field| uints(&fields(field.bytes()?)?, 1, u64::MAX, true))
+            .transpose()?
+            .unwrap_or_default();
+        let bodies = unique(&f, 7)?
+            .map(|field| uints(&fields(field.bytes()?)?, 1, u32::MAX as u64, false))
+            .transpose()?
+            .unwrap_or_default();
         let shifts = unique(&f, 12)?
             .map(|f| uints(&fields(f.bytes()?)?, 1, u64::MAX, false))
             .transpose()?;
@@ -388,7 +386,7 @@ fn form(
         native: NativeMessage::new(raw)?,
     })
 }
-fn parse_sim_appearance(sim_index: usize, raw: &[u8]) -> Result<SimAppearance> {
+pub(super) fn parse_sim_appearance(sim_index: usize, raw: &[u8]) -> Result<SimAppearance> {
     let f = fields(raw)?;
     let current_outfit_category = u32_field(&f, 38)?;
     let current_outfit_index = u32_field(&f, 39)?;

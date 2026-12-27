@@ -6,8 +6,9 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
 external-cas-assets = { path = "../assets" }
-rusqlite = { version = "=0.40.2", features = ["bundled"] }
+rusqlite = { version = "=0.40.2", features = ["bundled", "blob"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
 

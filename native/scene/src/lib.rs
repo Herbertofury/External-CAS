@@ -7,7 +7,7 @@ pub mod cas_camera;
 use external_cas_assets::scan::Provider;
 use external_cas_assets::{Catalog, PackageReader, ReadLimits, ResourceKey};
 use external_cas_tray::{AppearanceForm, SimAppearance};
-pub use scope::{
+pub use scope::{FrozenScopePolicy,
     ConfigObservation, EffectiveResolution, EffectiveState, GameInstallScope, PackagePriority,
     PolicyChoices, PriorityRule, RankedProvider, ScopeCoverage, ScopeError, ScopeIssue,
     ScopePolicy,
@@ -241,7 +241,7 @@ fn dependency(
 ) -> Dependency {
     let mut candidates = Vec::new();
     for key in &keys {
-        for &provider in catalog.providers(*key) {
+        for &provider in catalog.providers(*key).iter() {
             let entry = catalog.provider(provider);
             let deleted = entry.map(|(_, e)| e.deleted()).unwrap_or(false);
             let valid = entry.map(|(_, e)| e.key == *key).unwrap_or(false);

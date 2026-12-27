@@ -2,6 +2,78 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::io::Write;
+#[cfg(windows)]
+fn rewrite_payload_restore_time(path:&Path) {
+    let modified=std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut bytes=std::fs::read(path).unwrap();bytes[96]^=1;std::fs::write(path,bytes).unwrap();
+    std::fs::File::options().write(true).open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
+}
+#[test]
+fn metadata_epoch_legacy_null_and_future_identity_reparse_without_erasing_rows() {
+    let dir=tempfile::tempdir().unwrap();let (package,rows)=source(&dir.path().join("own.package"),1);let cancel=AtomicBool::new(false);
+    let epoch=MetadataSourceEpoch::capture(&package,&cancel).unwrap();let mut cache=CatalogCache::open(dir.path().join("cache.sqlite")).unwrap();
+    cache.store_package_bound_with_progress(&package,&rows,&[],&epoch,&cancel,|_|{}).unwrap();
+    cache.bind_scope("original",&[package.fingerprint()],&cancel).unwrap();
+    let before:String=cache.connection.query_row("SELECT casp_json FROM part",[],|row|row.get(0)).unwrap();
+    cache.connection.execute("UPDATE package SET source_identity_json=NULL",[]).unwrap();
+    assert!(cache.load_package(&package,&cancel).unwrap().is_none());
+    assert!(cache.bind_scope("must-not-bind",&[package.fingerprint()],&cancel).is_err());
+    assert!(cache.search_scoped("original","",None,0,10,&cancel).is_err());
+    assert!(cache.search("",None,0,10,&cancel).unwrap().is_empty());
+    assert_eq!(cache.connection.query_row("SELECT casp_json FROM part",[],|row|row.get::<_,String>(0)).unwrap(),before);
+    cache.connection.execute("UPDATE package SET source_identity_json=?1",[r#"{"format":999,"token":null}"#]).unwrap();
+    assert!(cache.load_package(&package,&cancel).unwrap().is_none());
+    assert_eq!(cache.connection.query_row("SELECT casp_json FROM part",[],|row|row.get::<_,String>(0)).unwrap(),before);
+    cache.store_package_bound_with_progress(&package,&rows,&[],&epoch,&cancel,|_|{}).unwrap();
+    assert!(cache.load_package(&package,&cancel).unwrap().is_some());
+}
+#[cfg(windows)]
+#[test]
+fn metadata_epoch_rejects_restored_timestamp_rewrite_and_stale_legacy_payloads() {
+    let dir=tempfile::tempdir().unwrap();let path=dir.path().join("own.package");let (package,rows)=source(&path,1);let cancel=AtomicBool::new(false);
+    let epoch=MetadataSourceEpoch::capture(&package,&cancel).unwrap();assert!(epoch.has_change_token());
+    let mut cache=CatalogCache::open(dir.path().join("cache.sqlite")).unwrap();
+    cache.store_package_bound_with_progress(&package,&rows,&[],&epoch,&cancel,|_|{}).unwrap();
+    let before:(String,String)=cache.connection.query_row("SELECT casp_json,source_identity_json FROM part JOIN package ON part.package_id=package.id",[],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
+    rewrite_payload_restore_time(&path);
+    let current=PackageIndex::open(&path).unwrap();
+    assert_eq!(scope::fingerprint_signature(&package.fingerprint()),scope::fingerprint_signature(&current.fingerprint()),"legacy fingerprint alone cannot detect this rewrite");
+    assert!(cache.load_package(&current,&cancel).unwrap().is_none());
+    assert!(cache.store_package_bound_with_progress(&current,&rows,&[],&epoch,&cancel,|_|{}).is_err());
+    assert!(cache.store_package(&current,&rows,&[],&cancel).is_err(),"legacy store cannot bind stale row SHA to a newer token");
+    assert_eq!(cache.connection.query_row("SELECT casp_json,source_identity_json FROM part JOIN package ON part.package_id=package.id",[],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?))).unwrap(),before);
+}
+#[cfg(windows)]
+#[test]
+fn metadata_epoch_refuses_unflushed_writer_and_bound_commit_holds_lease() {
+    let dir=tempfile::tempdir().unwrap();let (package,rows)=source(&dir.path().join("own.package"),1);let cancel=AtomicBool::new(false);
+    let epoch=MetadataSourceEpoch::capture(&package,&cancel).unwrap();let mut cache=CatalogCache::open(dir.path().join("cache.sqlite")).unwrap();
+    cache.store_package_bound_with_progress(&package,&rows,&[],&epoch,&cancel,|_|{assert!(OpenOptions::new().write(true).open(&package.path).is_err());}).unwrap();
+    let writer=OpenOptions::new().write(true).open(&package.path).unwrap();
+    assert!(MetadataSourceEpoch::capture(&package,&cancel).is_err());
+    assert!(epoch.validate_source(&package,&cancel).is_err());
+    assert!(cache.load_package(&package,&cancel).is_err());
+    assert!(cache.store_package_bound_with_progress(&package,&rows,&[],&epoch,&cancel,|_|{}).is_err());
+    drop(writer);
+    assert!(cache.load_package(&package,&cancel).unwrap().is_some());
+    assert!(matches!(cache.store_package_bound_with_progress(&package,&rows,&[],&epoch,&cancel,|_|cancel.store(true,Ordering::Relaxed)),Err(Error::Cancelled)));
+    cancel.store(false,Ordering::Relaxed);assert!(cache.load_package(&package,&cancel).unwrap().is_some());
+}
+#[cfg(windows)]
+#[test]
+fn metadata_epoch_batch_keeps_every_original_source_identity() {
+    let dir=tempfile::tempdir().unwrap();let (a,rows_a)=source(&dir.path().join("a.package"),1);let (b,rows_b)=source(&dir.path().join("b.package"),1);let cancel=AtomicBool::new(false);
+    let ae=MetadataSourceEpoch::capture(&a,&cancel).unwrap();let be=MetadataSourceEpoch::capture(&b,&cancel).unwrap();let mut cache=CatalogCache::open(dir.path().join("cache.sqlite")).unwrap();
+    let updates=[BoundCachePackageUpdate{package:&a,rows:&rows_a,unsupported:&[],epoch:&ae},BoundCachePackageUpdate{package:&b,rows:&rows_b,unsupported:&[],epoch:&be}];
+    cache.store_packages_bound_with_progress(&updates,CacheBatchLimits::default(),&cancel,|_|{
+        assert!(OpenOptions::new().write(true).open(&a.path).is_err());assert!(OpenOptions::new().write(true).open(&b.path).is_err());
+    }).unwrap();
+    let original_a:String=cache.connection.query_row("SELECT source_identity_json FROM package WHERE path_key=?1",[path_key(&a.path)],|row|row.get(0)).unwrap();
+    rewrite_payload_restore_time(&b.path);
+    assert!(cache.store_packages_bound_with_progress(&updates,CacheBatchLimits::default(),&cancel,|_|{}).is_err());
+    assert_eq!(cache.connection.query_row("SELECT source_identity_json FROM package WHERE path_key=?1",[path_key(&a.path)],|row|row.get::<_,String>(0)).unwrap(),original_a);
+    assert!(cache.load_package(&a,&cancel).unwrap().is_some());assert!(cache.load_package(&PackageIndex::open(&b.path).unwrap(),&cancel).unwrap().is_none());
+}
 fn part(name: &str, body_type: u32) -> CasPart {
     serde_json::from_value(serde_json::json!({
         "version":52,"name":name,"sort_priority":1.5,"swatch_order":7,"outfit_id":0x80000000u32,"material_hash":123,"flags1":255,"flags2":128,"layer_id":65535,"compatibility":{"exclude_part_flags":[1,0,0xffffffffu64],"exclude_modifier_region_flags":0xffffffffu64,"opposite_gender_part":0xfedcba9876543210u64,"fallback_part":0,"lod_count":1},"color_sliders":{"opacity":{"minimum":{"bits":0},"step":{"bits":1028443341}},"hue":{"minimum":{"bits":3204448256u32},"maximum":{"bits":1056964608},"step":{"bits":1028443341}},"saturation":{"minimum":{"bits":3204448256u32},"maximum":{"bits":1056964608},"step":{"bits":1028443341}},"brightness":{"minimum":{"bits":3204448256u32},"maximum":{"bits":1056964608},"step":{"bits":1028443341}}},
@@ -165,6 +237,13 @@ fn optional_page_cache_target_is_per_connection_and_preserves_full_durability_an
     let path = temp.path().join("cache.sqlite");
     let (package, rows) = source(&temp.path().join("source.package"), 2);
     let mut cache = CatalogCache::open(&path).unwrap();
+    assert_eq!(
+        cache
+            .connection
+            .pragma_query_value(None, "cache_size", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        -2000
+    );
     cache.set_page_cache_budget_kib(65536).unwrap();
     assert!(cache.set_page_cache_budget_kib(0).is_err());
     assert_eq!(
@@ -203,6 +282,54 @@ fn optional_page_cache_target_is_per_connection_and_preserves_full_durability_an
         rows[0].payload_sha256
     );
 }
+
+#[test]
+fn large_gram_publication_preserves_every_posting_and_part_order() {
+    let root = tempfile::tempdir().unwrap();
+    let (package, mut rows) = source(&root.path().join("source.package"), 3);
+    for (entry_index, row) in rows.iter_mut().enumerate() {
+        let long_unicode = (0..512)
+            .map(|offset| char::from_u32(0x4e00 + (entry_index * 512 + offset) as u32).unwrap())
+            .collect::<String>();
+        row.casp.name.push_str(&long_unicode);
+    }
+    let source_label = package
+        .path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let expected_grams: usize = rows
+        .iter()
+        .map(|row| {
+            let entry = &package.entries[row.entry_index];
+            trigrams(&format!("{} {} {}", row.casp.name, source_label, entry.key).to_lowercase())
+                .len()
+        })
+        .sum();
+    assert!(expected_grams > 800, "fixture must cross multiple SQL batches");
+
+    let cancel = AtomicBool::new(false);
+    let mut cache = CatalogCache::open(root.path().join("cache.sqlite")).unwrap();
+    cache.store_package(&package, &rows, &[], &cancel).unwrap();
+    let actual_grams: i64 = cache
+        .connection
+        .query_row("SELECT count(*) FROM gram", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(actual_grams as usize, expected_grams);
+
+    let loaded = cache.load_package(&package, &cancel).unwrap().unwrap();
+    assert_eq!(loaded.rows.len(), rows.len());
+    for (expected, actual) in rows.iter().zip(loaded.rows) {
+        assert_eq!(actual.entry_index, expected.entry_index);
+        assert_eq!(actual.payload_sha256, expected.payload_sha256);
+        assert_eq!(
+            serde_json::to_value(actual.casp).unwrap(),
+            serde_json::to_value(&expected.casp).unwrap()
+        );
+    }
+}
+
 #[test]
 fn bounded_batch_matches_individual_metadata_pins_statuses_duplicate_keys_and_search() {
     let root = tempfile::tempdir().unwrap();
@@ -509,6 +636,10 @@ fn indexed_and_short_unicode_search_match_exact_rust_lowercase_substrings() {
         "café",
         "i\u{307}",
         "blue hair",
+        "blue dress", // both grams exist, but in different rows
+        "blue nonexistent",
+        "café café",
+        "i blue",
         "ΣΙΓΜΑ",
         "gold accessory",
         "e.package",
@@ -899,16 +1030,20 @@ fn scope_query_rejects_stale_missing_or_partial_cached_packages() {
     ));
 }
 #[test]
-fn v1_upgrade_preserves_metadata_and_qualifies_scope() {
+fn v1_upgrade_preserves_metadata_and_requires_fresh_source_qualification() {
     let root = tempfile::tempdir().unwrap();
     let (package, rows) = source(&root.path().join("source.package"), 3);
     let path = root.path().join("metadata.sqlite");
     let cancel = AtomicBool::new(false);
     let mut cache = CatalogCache::open(&path).unwrap();
     cache.store_package(&package, &rows, &[], &cancel).unwrap();
-    cache.connection.execute_batch("DROP TRIGGER package_insert_revision; DROP TRIGGER package_update_revision; DROP TRIGGER package_delete_revision; DROP TRIGGER part_insert_revision; DROP TRIGGER part_update_revision; DROP TRIGGER part_delete_revision; DROP TRIGGER unsupported_insert_revision; DROP TRIGGER unsupported_update_revision; DROP TRIGGER unsupported_delete_revision; DROP TABLE scope_package; DROP TABLE scope; DROP TABLE cache_metadata; ALTER TABLE package DROP COLUMN fingerprint_sha; ALTER TABLE package DROP COLUMN expected_casp_count; PRAGMA user_version=1;").unwrap();
+    cache.connection.execute_batch("DROP TRIGGER package_insert_revision; DROP TRIGGER package_update_revision; DROP TRIGGER package_delete_revision; DROP TRIGGER part_insert_revision; DROP TRIGGER part_update_revision; DROP TRIGGER part_delete_revision; DROP TRIGGER unsupported_insert_revision; DROP TRIGGER unsupported_update_revision; DROP TRIGGER unsupported_delete_revision; DROP TABLE scope_package; DROP TABLE scope; DROP TABLE cache_metadata; ALTER TABLE package DROP COLUMN fingerprint_sha; ALTER TABLE package DROP COLUMN expected_casp_count; ALTER TABLE package DROP COLUMN source_identity_json; PRAGMA user_version=1;").unwrap();
     drop(cache);
     let mut cache = CatalogCache::open(&path).unwrap();
+    assert!(cache.load_package(&package,&cancel).unwrap().is_none());
+    assert_eq!(cache.connection.query_row("SELECT count(*) FROM part",[],|row|row.get::<_,i64>(0)).unwrap(),3);
+    assert!(cache.bind_scope("legacy-not-qualified",&[package.fingerprint()],&cancel).is_err());
+    cache.store_package(&package,&rows,&[],&cancel).unwrap();
     let loaded = cache.load_package(&package, &cancel).unwrap().unwrap();
     assert_eq!(loaded.rows.len(), rows.len());
     assert_eq!(
@@ -937,7 +1072,9 @@ fn scope_membership_has_no_sql_parameter_list_cap() {
     let mut expected = Vec::new();
     {
         let tx = cache.connection.transaction().unwrap();
-        let mut insert=tx.prepare("INSERT INTO package(path_key,path_label,source_label,file_size,index_sha,modified_ns,created_ns,fingerprint_sha,expected_casp_count) VALUES(?1,?2,'fixture',?3,?4,?5,?6,?7,0)").unwrap();
+        // Explicit empty-row identity exercises SQL join cardinality only; no
+        // source filesystem/token or real browse qualification is claimed.
+        let mut insert=tx.prepare(r#"INSERT INTO package(path_key,path_label,source_label,file_size,index_sha,modified_ns,created_ns,fingerprint_sha,expected_casp_count,source_identity_json) VALUES(?1,?2,'fixture',?3,?4,?5,?6,?7,0,'{"format":1,"token":null}')"#).unwrap();
         for i in 0..1100 {
             let mut fp = package.fingerprint();
             fp.path = root
@@ -1095,4 +1232,226 @@ fn cache_creates_and_reopens_plain_nested_path_with_its_metadata() {
     assert_eq!(cached.rows.len(), 1);
     assert_eq!(cached.rows[0].payload_sha256, rows[0].payload_sha256);
     assert!(db.is_file());
+}
+
+#[test]
+#[ignore = "manual synthetic SQL publication benchmark; compare with Hyperfine"]
+fn benchmark_sqlite_batch_publication_with_previous_page_cache_default() {
+    benchmark_sqlite_batch_publication(Some(-2000));
+}
+
+fn benchmark_sqlite_batch_publication(previous_cache_pages: Option<i64>) {
+    let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/sqlite-qualification");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let root = tempfile::tempdir_in(scratch).unwrap();
+    let mut packages = Vec::with_capacity(1232);
+    for package_index in 0..1232 {
+        let rows_in_package = 19 + usize::from(package_index < 574);
+        let path = root.path().join(format!("synthetic-{package_index:04}.package"));
+        let (package, mut rows) = source(&path, rows_in_package);
+        let suffix = format!(
+            " synthetic batch {package_index:03} {}",
+            "variants accessories collection tones metadata".repeat(6)
+        );
+        for row in &mut rows {
+            row.casp.name.push_str(&suffix);
+        }
+        packages.push((package, rows));
+    }
+
+    let mut cache = CatalogCache::open(root.path().join("metadata.sqlite")).unwrap();
+    if let Some(pages) = previous_cache_pages {
+        // SQLite's pre-change connection default is -2,000 KiB. Set it
+        // explicitly so both Hyperfine commands use the same code and inputs.
+        cache
+            .connection
+            .pragma_update(None, "cache_size", pages)
+            .unwrap();
+    }
+    let updates = packages
+        .iter()
+        .map(|(package, rows)| CachePackageUpdate {
+            package,
+            rows,
+            unsupported: &[],
+        })
+        .collect::<Vec<_>>();
+    let cancel = AtomicBool::new(false);
+    let limits = CacheBatchLimits::default();
+    let mut timings = StoreBatchTimings::default();
+    let mut batch_commits = 0;
+    for batch in updates.chunks(limits.max_packages) {
+        let current = cache
+            .store_packages_with_progress(batch, limits, &cancel, |_| {})
+            .unwrap();
+        timings.total_ms += current.total_ms;
+        timings.lease_and_source_before_ms += current.lease_and_source_before_ms;
+        timings.begin_ms += current.begin_ms;
+        timings.sql_rows_ms += current.sql_rows_ms;
+        timings.source_after_ms += current.source_after_ms;
+        timings.commit_ms += current.commit_ms;
+        timings.packages += current.packages;
+        timings.parts += current.parts;
+        timings.grams += current.grams;
+        batch_commits += 1;
+    }
+    let parts: i64 = cache
+        .connection
+        .query_row("SELECT count(*) FROM part", [], |row| row.get(0))
+        .unwrap();
+    let grams: i64 = cache
+        .connection
+        .query_row("SELECT count(*) FROM gram", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(parts, 23_982);
+    assert_eq!(batch_commits, 39);
+    assert!(grams > 0);
+    println!(
+        "{}",
+        serde_json::to_string(&serde_json::json!({
+            "privateEvidence": false,
+            "kind": "synthetic catalog batch publication",
+            "pageCacheMode": if previous_cache_pages.is_some() { "previous-2-MiB-default" } else { "bounded-16-MiB" },
+            "batchCommits": batch_commits,
+            "packages": timings.packages,
+            "parts": timings.parts,
+            "grams": timings.grams,
+            "sqlRowsMs": timings.sql_rows_ms,
+            "commitMs": timings.commit_ms,
+            "totalMs": timings.total_ms,
+            "databaseParts": parts,
+            "databaseGrams": grams
+        }))
+        .unwrap()
+    );
+}
+
+#[test]
+#[ignore = "manual equivalent-work timing, not a latency threshold"]
+fn benchmark_complete_indexed_unicode_and_broad_cache_reads() {
+    use std::time::Instant;
+    let root = tempfile::tempdir().unwrap();
+    let (package, mut rows) = source(&root.path().join("Café_Source.package"), 24_000);
+    let tail = " variant tones accessories collection synthetic".repeat(8);
+    for row in &mut rows {
+        row.casp.name.push_str(&tail);
+    }
+    let mut cache = CatalogCache::open(root.path().join("metadata.sqlite")).unwrap();
+    let cancel = AtomicBool::new(false);
+    cache.store_package(&package, &rows, &[], &cancel).unwrap();
+    cache.bind_scope("fixture", &[package.fingerprint()], &cancel).unwrap();
+
+    // Each probe retains full results or the exact original requested page.
+    for (label, query, body, offset, limit, count) in [
+        ("all", "", None, 0, usize::MAX, 24_000),
+        ("filtered", "ΣΙΓΜΑ accessory", Some(2), 0, usize::MAX, 4_000),
+        ("deep-page", "café collection", None, 16_000, 4_000, 4_000),
+        ("no-match", "variant nonexistent", None, 0, usize::MAX, 0),
+    ] {
+        let run = || cache.search_scoped("fixture", query, body, offset, limit, &cancel).unwrap();
+        let expected = run();
+        assert_eq!(expected.len(), count);
+        let mut identity = Sha256::new();
+        for hit in &expected {
+            identity.update(hit.name.as_bytes());
+            identity.update(hit.entry_index.to_le_bytes());
+            identity.update(hit.key.instance_id.to_le_bytes());
+            identity.update(hit.payload_sha256);
+        }
+        let mut time = Vec::new();
+        for _ in 0..14 {
+            let start = Instant::now();
+            let actual = run();
+            time.push(start.elapsed().as_micros());
+            assert_eq!(actual.len(), expected.len());
+            for (current, prior) in actual.iter().zip(&expected) {
+                assert_eq!(current.package_path, prior.package_path);
+                assert_eq!(current.name, prior.name);
+                assert_eq!(current.entry_index, prior.entry_index);
+                assert_eq!(current.key, prior.key);
+                assert_eq!(current.body_type, prior.body_type);
+                assert_eq!(current.source_label, prior.source_label);
+                assert_eq!(current.payload_sha256, prior.payload_sha256);
+            }
+        }
+        time.sort_unstable();
+        println!("{label}: rows={count}; sha256={:x}; p50={}us p95={}us",
+            identity.finalize(), time[6], time[13]);
+    }
+}
+
+#[test]
+fn exact_budget_publication_keeps_the_last_complete_scoped_search() {
+    let root = tempfile::tempdir().unwrap();
+    let (package, mut rows) = source(&root.path().join("assets.package"), 2);
+    rows[0].casp.name = "衣装 🧵 Ï \"quoted\" \n\t \\ tail".into();
+    let skip = CachedUnsupported {
+        entry_index: rows.pop().unwrap().entry_index,
+        message: "利用不可 ⚠".into(),
+    };
+    let json = serde_json::to_string(&rows[0].casp).unwrap();
+    assert_eq!(
+        serialized_part_metadata_len(&rows[0].casp).unwrap(),
+        json.len()
+    );
+    let mut cache = CatalogCache::open(root.path().join("cache.sqlite")).unwrap();
+    let cancel = AtomicBool::new(false);
+    let unsupported = [skip];
+    let updates = [CachePackageUpdate {
+        package: &package,
+        rows: &rows,
+        unsupported: &unsupported,
+    }];
+    let mut limits = CacheBatchLimits {
+        max_serialized_metadata_bytes: json.len() + unsupported[0].message.len(),
+        ..Default::default()
+    };
+    cache
+        .store_packages_with_progress(&updates, limits, &cancel, |_| {})
+        .unwrap();
+    cache
+        .bind_scope("wardrobe", &[package.fingerprint()], &cancel)
+        .unwrap();
+    let stored: String = cache
+        .connection
+        .query_row("SELECT casp_json FROM part", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, json);
+    let mut replacement = rows.clone();
+    replacement[0].casp.name = rows[0].casp.name.replace("quoted", "unseen");
+    assert_eq!(
+        serialized_part_metadata_len(&replacement[0].casp).unwrap(),
+        json.len()
+    );
+    let rejected = [CachePackageUpdate {
+        rows: &replacement,
+        ..updates[0]
+    }];
+    limits.max_serialized_metadata_bytes -= 1;
+    assert!(
+        cache
+            .store_packages_with_progress(&rejected, limits, &cancel, |_| {})
+            .is_err()
+    );
+    let expected = &rows[0];
+    let body = Some(expected.casp.body_type);
+    let result = cache
+        .search_scoped("wardrobe", "衣装 QuOtEd tail", body, 0, usize::MAX, &cancel)
+        .unwrap();
+    assert_eq!(result.len(), 1);
+    let hit = &result[0];
+    assert_eq!(hit.package_path, package.path);
+    assert_eq!(hit.entry_index, expected.entry_index);
+    assert_eq!(hit.key, package.entries[expected.entry_index].key);
+    assert_eq!(hit.payload_sha256, expected.payload_sha256);
+    assert_eq!(hit.name, expected.casp.name);
+    assert!(
+        cache
+            .search_scoped("wardrobe", "衣装 unseen tail", body, 0, usize::MAX, &cancel)
+            .unwrap()
+            .is_empty()
+    );
+    let loaded = cache.load_package(&package, &cancel).unwrap().unwrap();
+    assert_eq!(loaded.unsupported, unsupported);
+    assert_eq!(serde_json::to_string(&loaded.rows[0].casp).unwrap(), stored);
 }

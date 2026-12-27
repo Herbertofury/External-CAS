@@ -385,10 +385,38 @@ enum Mark {
     Close,
 }
 
+/// CASNavigation attaches both arrows to the selected Sim's root in
+/// opposite view directions. It then offsets in stage pixels and locks Y.
+fn rotation_centers(studio:&Studio, canvas:Rect, dpi:f32)->Option<[f32;2]> {
+    if !studio.whole_sim || studio.character.loading || !studio.viewport.camera.source_cas ||
+        studio.ui_assets.provider.is_none() || dpi<=0. || !dpi.is_finite() {
+        return None;
+    }
+    let receipt=studio.character.receipt.as_ref()?;
+    if studio.presented_character.as_ref()!=Some(&receipt.identity){return None;}
+    let rig=studio.rig.as_ref()?;
+    let globals=if studio.pose_reset || studio.pose_palette_sha256.is_none() {
+        studio.bind.as_ref()?.global.as_slice()
+    } else {studio.pose_globals.as_slice()};
+    if globals.len()!=rig.bones.len(){return None;}
+    let mut roots=rig.bones.iter().enumerate().filter(|(_,bone)| bone.name=="b__ROOT__");
+    let (index,_)=roots.next()?;
+    if roots.next().is_some(){return None;}
+    let world=studio.viewport.model_world(globals[index].transform_point([0.;3]));
+    let project=|direction:f64| {
+        let fraction=studio.viewport.project_world_with_view_offset(world,[direction*0.15,0.,0.]).ok()??;
+        let x=canvas.left()+fraction[0] as f32*canvas.width()+direction as f32*70./dpi;
+        let margin=100./dpi;
+        Some(if direction<0. {x.max(canvas.left()+margin)} else {x.min(canvas.right()-margin)})
+    };
+    let x=[project(-1.)?,project(1.)?];
+    (x[0].is_finite() && x[1].is_finite() && x[1]-x[0]>50.).then_some(x)
+}
+
 /// One full-bleed viewport render, followed by floating CAS controls. The caller
 /// retains async draining, pose updates, persistence, diagnostics and close logic.
 pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
-    studio.viewport.framing_offset = -0.15;
+    studio.viewport.framing_offset = 0.;
     let ctx = root_ui.ctx().clone();
     let mut canvas = Rect::NOTHING;
     egui::CentralPanel::default()
@@ -396,11 +424,13 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
         .show(root_ui, |ui| {
             canvas = ui.max_rect();
             let pixels = ui.ctx().pixels_per_point();
-            if let Err(error)=studio.viewport.render([
+            if let Err(error) = studio.viewport.render([
                 (canvas.width() * pixels) as u32,
                 (canvas.height() * pixels) as u32,
             ]) {
-                if studio.errors.last()!=Some(&error) { studio.errors.push(error); }
+                if studio.errors.last() != Some(&error) {
+                    studio.errors.push(error);
+                }
             }
             let response = ui.allocate_rect(canvas, Sense::drag());
             ui.painter().image(
@@ -413,6 +443,7 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
                 let delta = response.drag_delta();
                 studio.viewport.model_yaw += delta.x * 0.007;
                 if response.dragged_by(egui::PointerButton::Secondary) {
+                    studio.sim_camera_initialized=true;
                     studio.viewport.camera.target[1] =
                         (studio.viewport.camera.target[1] + delta.y * 0.002).clamp(-1., 3.);
                 }
@@ -424,6 +455,7 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
             if response.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll != 0. {
+                    studio.sim_camera_initialized=true;
                     studio.viewport.camera.distance = (studio.viewport.camera.distance
                         * (-scroll * 0.002).exp())
                     .clamp(0.02, 100.);
@@ -441,9 +473,7 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
         studio
             .draft
             .as_ref()?
-            .slots()
-            .ok()?
-            .get(index)
+            .slot_at(index)
             .map(|slot| slot.sim_index)
     });
     let active = current_sim
@@ -479,7 +509,7 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
                             "Browse native Sims",
                         );
                         if response.clicked() {
-                            change_tab(studio, Tab::Sims);
+                            crate::hub::resume(studio);
                         }
                         ui.vertical(|ui| {
                             ui.label(
@@ -526,37 +556,39 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
     let panel_x = (canvas.center().x + 180. * scale).min(canvas.right() - panel_width - 15.);
     let panel_top = canvas.top() + 72. * scale;
     let panel_height = (canvas.height() - panel_top + canvas.top() - 116. * scale).max(240.);
-    area(
-        &ctx,
-        "cas-catalog",
-        pos2(panel_x, panel_top),
-        canvas,
-        |ui| {
-            skin(ui);
-            egui::Frame::new()
-                .fill(PALE)
-                .stroke(Stroke::new(
-                    1.,
-                    Color32::from_rgba_unmultiplied(242, 254, 255, 155),
-                ))
-                .corner_radius(9)
-                .inner_margin(10)
-                .show(ui, |ui| {
-                    ui.set_min_width(panel_width - 20.);
-                    ui.set_max_width(panel_width - 20.);
-                    ui.set_min_height(panel_height);
-                    ui.set_max_height(panel_height);
-                    match studio.tab {
-                        Tab::Library => studio.library_panel(ui),
-                        Tab::Sims => studio.sims_panel(ui),
-                        Tab::Poses => studio.poses_panel(ui),
-                        Tab::Project => studio.project_panel(ui),
-                    }
-                });
-        },
-    );
+    if studio.cas_panel_open {
+        area(
+            &ctx,
+            "cas-catalog",
+            pos2(panel_x, panel_top),
+            canvas,
+            |ui| {
+                skin(ui);
+                egui::Frame::new()
+                    .fill(PALE)
+                    .stroke(Stroke::new(
+                        1.,
+                        Color32::from_rgba_unmultiplied(242, 254, 255, 155),
+                    ))
+                    .corner_radius(9)
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        ui.set_min_width(panel_width - 20.);
+                        ui.set_max_width(panel_width - 20.);
+                        ui.set_min_height(panel_height);
+                        ui.set_max_height(panel_height);
+                        match studio.tab {
+                            Tab::Library => studio.library_panel(ui),
+                            Tab::Sims => studio.sims_panel(ui),
+                            Tab::Poses => studio.poses_panel(ui),
+                            Tab::Project => studio.project_panel(ui),
+                        }
+                    });
+            },
+        );
+    }
 
-    if studio.tab == Tab::Library {
+    if studio.cas_panel_open && studio.tab == Tab::Library {
         let arc_x = (panel_x - 62. * scale).max(canvas.center().x + 70. * scale);
         let arc_y = canvas.top() + canvas.height() * 0.33;
         // These controls perform real catalog filtering. Unsupported body/face
@@ -637,9 +669,15 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
                         .on_hover_text(format!("{} · choose an actual outfit slot", sim.name))
                         .clicked()
                     {
-                        studio.slot = sim.first_slot;
-                        studio.show_sim();
-                        change_tab(studio, Tab::Project);
+                        if studio.workspace.in_room.is_some() {
+                            if let Err(e)=crate::hub::choose_household_member(studio,sim.index){
+                                studio.status=e;
+                            }
+                        }else{
+                            studio.slot = sim.first_slot;
+                            studio.show_sim();
+                            change_tab(studio, Tab::Project);
+                        }
                     }
                 }
                 if round_button(
@@ -658,29 +696,33 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
         },
     );
 
-    let controls_x = (canvas.center().x - 147. * scale).min(panel_x - 290. * scale);
+    let controls_x = canvas.center().x - 135.5 * scale;
+    let arrows=rotation_centers(studio,canvas,ctx.pixels_per_point());
+    // Original RebindRotationArrows places the semantic Right button on
+    // screen-left and Left on screen-right. Their authentic artwork points
+    // inward; mirroring its shaded pixels would apply the wrong transform.
     area(
         &ctx,
-        "cas-rotate-left",
-        pos2(controls_x - 30. * scale, canvas.bottom() - 115. * scale),
+        "cas-rotate-right",
+        pos2(arrows.map_or(controls_x-30.*scale,|a|a[0]-24.5*scale), canvas.bottom() - 115. * scale),
         canvas,
         |ui| {
             skin(ui);
-            if round_button(ui, Mark::Left, false, true, 49. * scale, "Rotate left").clicked() {
-                studio.viewport.model_yaw -= std::f32::consts::FRAC_PI_8;
+            if round_button(ui, Mark::Right, false, true, 49. * scale, "Rotate right").clicked() {
+                studio.viewport.model_yaw += std::f32::consts::FRAC_PI_8;
                 studio.mark_session_dirty();
             }
         },
     );
     area(
         &ctx,
-        "cas-rotate-right",
-        pos2(controls_x + 252. * scale, canvas.bottom() - 115. * scale),
+        "cas-rotate-left",
+        pos2(arrows.map_or(controls_x+252.*scale,|a|a[1]-24.5*scale), canvas.bottom() - 115. * scale),
         canvas,
         |ui| {
             skin(ui);
-            if round_button(ui, Mark::Right, false, true, 49. * scale, "Rotate right").clicked() {
-                studio.viewport.model_yaw += std::f32::consts::FRAC_PI_8;
+            if round_button(ui, Mark::Left, false, true, 49. * scale, "Rotate left").clicked() {
+                studio.viewport.model_yaw -= std::f32::consts::FRAC_PI_8;
                 studio.mark_session_dirty();
             }
         },
@@ -814,18 +856,20 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
             });
         },
     );
-    // Keep the current scope honest while the full native Sim/room pipeline is
-    // being qualified. It never substitutes an invented avatar or creator item.
+    // Keep the source and preview limitations available alongside the Sim.
     area(
         &ctx,
         "cas-fidelity-state",
         pos2(canvas.left() + 15., canvas.top() + 87. * scale),
         canvas,
         |ui| {
-            ui.set_max_width(245. * scale);
+            ui.set_max_width(255. * scale);
+            egui::CollapsingHeader::new(egui::RichText::new("Preview details").size(13.*scale).color(WHITE))
+            .default_open(false)
+            .show(ui,|ui|{
             ui.label(
                 egui::RichText::new(if studio.whole_sim && studio.character.receipt.is_some() {
-                    "Native Sim · appearance qualification in progress"
+                    "Full Sim preview"
                 } else if studio.vertices > 0 {
                     "Original appearance item preview"
                 } else {
@@ -835,7 +879,7 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
                 .color(WHITE),
             );
             ui.label(
-                egui::RichText::new("Native room, full Sim and game appearance remain unverified.")
+                egui::RichText::new("The room, lighting and Sim may still differ from the game.")
                     .size(9.5 * scale)
                     .color(Color32::from_white_alpha(200)),
             );
@@ -868,6 +912,7 @@ pub fn show(studio: &mut Studio, root_ui: &mut egui::Ui) {
                         }
                     });
             }
+            });
         },
     );
     if !studio.errors.is_empty() || !studio.warnings.is_empty() {
@@ -949,11 +994,13 @@ fn skin(ui: &mut egui::Ui) {
         .insert(egui::TextStyle::Button, FontId::proportional(12.));
 }
 fn change_tab(studio: &mut Studio, tab: Tab) {
+    studio.cas_panel_open = true;
     studio.tab = tab;
     studio.session.state.ui_tab = tab.name().into();
     studio.mark_session_dirty();
 }
 fn set_body(studio: &mut Studio, body: Option<u32>) {
+    studio.cas_panel_open = true;
     studio.body = body;
     studio.tab = Tab::Library;
     studio.search_cancel.store(true, Ordering::Relaxed);
@@ -977,6 +1024,12 @@ fn household(studio: &Studio) -> Vec<HouseholdMember> {
         .as_ref()
         .and_then(|project| project.household())
     else {
+        if let Some((index,name,form,slot))=studio.workspace.room_subject(){
+            return vec![HouseholdMember{
+                index,name:name.to_owned(),first_slot:Some(slot),detail:form.to_owned(),
+                initials:name.split_whitespace().filter_map(|s|s.chars().next()).take(2).collect::<String>().to_uppercase()
+            }]
+        }
         return Vec::new();
     };
     let slots = studio
@@ -1069,7 +1122,17 @@ fn round_button(
             .and_then(|sources| sources.get(&(symbol.into(), state.into())))
         {
             let available = rect.shrink(size * 0.02);
-            let source_size = vec2(source.dimensions[0] as f32, source.dimensions[1] as f32);
+            // The original CASNavigation parent applies positive a=1,
+            // d=0.8499908447265625 to both rotation instances.
+            let source_y_scale = if matches!(mark, Mark::Left | Mark::Right) {
+                0.84999084
+            } else {
+                1.
+            };
+            let source_size = vec2(
+                source.dimensions[0] as f32,
+                source.dimensions[1] as f32 * source_y_scale,
+            );
             let factor =
                 (available.width() / source_size.x).min(available.height() / source_size.y);
             let target = Rect::from_center_size(available.center(), source_size * factor);

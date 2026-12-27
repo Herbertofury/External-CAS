@@ -2,10 +2,38 @@
 //! Bounded groups of complete packages, with one durable atomic publication.
 use super::*;
 
+/// Count the exact bytes of compact CASP JSON without allocating an output
+/// buffer. SQLite publication still writes the same complete JSON.
+pub fn serialized_part_metadata_len(casp: &CasPart) -> Result<usize> {
+    #[derive(Default)]
+    struct ByteCount(usize);
+    impl std::io::Write for ByteCount {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(bytes.len())
+                .ok_or_else(|| std::io::Error::other("cache metadata size overflow"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = ByteCount::default();
+    serde_json::to_writer(&mut count, casp)?;
+    Ok(count.0)
+}
+
 pub struct CachePackageUpdate<'a> {
     pub package: &'a PackageIndex,
     pub rows: &'a [CachedPart],
     pub unsupported: &'a [CachedUnsupported],
+}
+pub struct BoundCachePackageUpdate<'a> {
+    pub package: &'a PackageIndex,
+    pub rows: &'a [CachedPart],
+    pub unsupported: &'a [CachedUnsupported],
+    pub epoch: &'a MetadataSourceEpoch,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct CacheBatchLimits {
@@ -51,8 +79,16 @@ impl CatalogCache {
         updates: &[CachePackageUpdate<'_>],
         limits: CacheBatchLimits,
         cancel: &AtomicBool,
-        mut progress: impl FnMut(CacheBatchProgress),
+        progress: impl FnMut(CacheBatchProgress),
     ) -> Result<StoreBatchTimings> {
+        self.store_packages_inner(updates,None,limits,cancel,progress)
+    }
+    pub fn store_packages_bound_with_progress(&mut self,updates:&[BoundCachePackageUpdate<'_>],limits:CacheBatchLimits,cancel:&AtomicBool,progress:impl FnMut(CacheBatchProgress))->Result<StoreBatchTimings> {
+        let originals=updates.iter().map(|update|update.epoch).collect::<Vec<_>>();
+        let updates=updates.iter().map(|update|CachePackageUpdate{package:update.package,rows:update.rows,unsupported:update.unsupported}).collect::<Vec<_>>();
+        self.store_packages_inner(&updates,Some(&originals),limits,cancel,progress)
+    }
+    fn store_packages_inner(&mut self,updates:&[CachePackageUpdate<'_>],originals:Option<&[&MetadataSourceEpoch]>,limits:CacheBatchLimits,cancel:&AtomicBool,mut progress:impl FnMut(CacheBatchProgress))->Result<StoreBatchTimings> {
         cancelled(cancel)?;
         let total = Instant::now();
         let mut timing = StoreBatchTimings {
@@ -72,7 +108,9 @@ impl CatalogCache {
         let mut paths = HashSet::new();
         let mut metadata_bytes = 0usize;
         let mut leases = Vec::with_capacity(updates.len());
-        for update in updates {
+        let mut epochs=Vec::with_capacity(updates.len());
+        if originals.is_some_and(|epochs|epochs.len()!=updates.len()){return Err(Error::Invalid("metadata epoch batch length differs".into()));}
+        for (index,update) in updates.iter().enumerate() {
             cancelled(cancel)?;
             validate_complete(update.package, update.rows, update.unsupported)?;
             if !paths.insert(path_key(&update.package.path)) {
@@ -92,7 +130,7 @@ impl CatalogCache {
             for row in update.rows {
                 cancelled(cancel)?;
                 metadata_bytes = metadata_bytes
-                    .checked_add(serde_json::to_vec(&row.casp)?.len())
+                    .checked_add(serialized_part_metadata_len(&row.casp)?)
                     .ok_or_else(|| Error::Invalid("cache batch metadata size overflow".into()))?;
                 if metadata_bytes > limits.max_serialized_metadata_bytes {
                     return Err(Error::Invalid(
@@ -112,6 +150,10 @@ impl CatalogCache {
             }
             leases.push(SourceLease::acquire(&update.package.path)?);
             update.package.revalidate(cancel)?;
+            let epoch=match originals {Some(epochs)=>epochs[index].clone(),None=>MetadataSourceEpoch::capture_under_lease(update.package,cancel)?};
+            epoch.validate_under_lease(update.package,cancel)?;
+            if originals.is_none()||!epoch.has_change_token(){metadata_epoch::authenticate_payloads(update.package,update.rows,update.unsupported,cancel)?;}
+            epochs.push(epoch);
         }
         timing.lease_and_source_before_ms = total.elapsed().as_secs_f64() * 1000.;
         let mut stage = Instant::now();
@@ -129,6 +171,7 @@ impl CatalogCache {
                 update.package,
                 update.rows,
                 update.unsupported,
+                &epochs[package_index].encoded()?,
                 cancel,
                 |done| {
                     progress(CacheBatchProgress {
@@ -143,9 +186,10 @@ impl CatalogCache {
         }
         timing.sql_rows_ms = stage.elapsed().as_secs_f64() * 1000.;
         stage = Instant::now();
-        for update in updates {
+        for (update,epoch) in updates.iter().zip(&epochs) {
             cancelled(cancel)?;
             update.package.revalidate(cancel)?;
+            epoch.validate_under_lease(update.package,cancel)?;
         }
         timing.source_after_ms = stage.elapsed().as_secs_f64() * 1000.;
         cancelled(cancel)?;
@@ -165,6 +209,7 @@ pub(super) fn write_package_rows(
     package: &PackageIndex,
     rows: &[CachedPart],
     unsupported: &[CachedUnsupported],
+    source_identity: &str,
     cancel: &AtomicBool,
     mut progress: impl FnMut(usize),
 ) -> Result<u64> {
@@ -177,7 +222,7 @@ pub(super) fn write_package_rows(
         .to_string_lossy()
         .into_owned();
     let fingerprint = scope::fingerprint_signature(&fp);
-    sql(tx.prepare_cached("INSERT INTO package(path_key,path_label,source_label,file_size,index_sha,modified_ns,created_ns,fingerprint_sha,expected_casp_count) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(path_key) DO UPDATE SET path_label=excluded.path_label,source_label=excluded.source_label,file_size=excluded.file_size,index_sha=excluded.index_sha,modified_ns=excluded.modified_ns,created_ns=excluded.created_ns,fingerprint_sha=excluded.fingerprint_sha,expected_casp_count=excluded.expected_casp_count")?.execute(params![key,package.path.to_string_lossy(),source_label,fp.file_size as i64,fp.index_sha256.as_slice(),time_key(fp.modified),time_key(fp.created),fingerprint.as_slice(),fp.casp_count as i64]),cancel)?;
+    sql(tx.prepare_cached("INSERT INTO package(path_key,path_label,source_label,file_size,index_sha,modified_ns,created_ns,fingerprint_sha,expected_casp_count,source_identity_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(path_key) DO UPDATE SET path_label=excluded.path_label,source_label=excluded.source_label,file_size=excluded.file_size,index_sha=excluded.index_sha,modified_ns=excluded.modified_ns,created_ns=excluded.created_ns,fingerprint_sha=excluded.fingerprint_sha,expected_casp_count=excluded.expected_casp_count,source_identity_json=excluded.source_identity_json")?.execute(params![key,package.path.to_string_lossy(),source_label,fp.file_size as i64,fp.index_sha256.as_slice(),time_key(fp.modified),time_key(fp.created),fingerprint.as_slice(),fp.casp_count as i64,source_identity]),cancel)?;
     let package_id: i64 = tx
         .prepare_cached("SELECT id FROM package WHERE path_key=?1")?
         .query_row([path_key(&package.path)], |r| r.get(0))?;

@@ -13,11 +13,22 @@ use std::{
 };
 
 const APPLICATION_ID: i32 = 0x45434153;
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 5;
+pub mod cc_evidence;
+pub mod cc_supplied;
 mod publication;
 mod scope;
+mod resources;
+mod metadata_epoch;
+mod browse_page;
+pub use browse_page::{
+    BrowseCoverage, BrowseCursor, BrowsePage, BrowseQuery, BrowseRow, BrowseSession,
+};
+pub use metadata_epoch::MetadataSourceEpoch;
+pub use resources::ResourceCacheProgress;
 pub use publication::{
-    CacheBatchLimits, CacheBatchProgress, CachePackageUpdate, StoreBatchTimings,
+    BoundCachePackageUpdate, CacheBatchLimits, CacheBatchProgress, CachePackageUpdate,
+    StoreBatchTimings, serialized_part_metadata_len,
 };
 #[derive(Debug)]
 pub enum Error {
@@ -238,12 +249,19 @@ impl CatalogCache {
         connection.pragma_update(None, "synchronous", "FULL")?;
         if version < SCHEMA_VERSION {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Another app worker may have migrated while this connection
+            // waited for the writer. Do not repeat ALTER against its new schema.
+            let version:i32=tx.pragma_query_value(None,"user_version",|row|row.get(0))?;
+            if !(0..=SCHEMA_VERSION).contains(&version){return Err(Error::Invalid("newer cache schema appeared during migration; original preserved".into()));}
+            if version < SCHEMA_VERSION {
             tx.execute_batch(SCHEMA)?;
             if version == 1 {
                 scope::migrate_v1(&tx)?;
             }
             tx.execute_batch(scope::SCHEMA)?;
-            if version == 2 {
+            tx.execute_batch(resources::SCHEMA)?;
+            if version != 0 {tx.execute_batch("ALTER TABLE package ADD COLUMN source_identity_json TEXT;")?;}
+            if version != 0 {
                 tx.execute(
                     "UPDATE cache_metadata SET revision=revision+1 WHERE id=1",
                     [],
@@ -251,6 +269,7 @@ impl CatalogCache {
             }
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
             tx.commit()?;
         }
         Ok(Self {
@@ -288,12 +307,15 @@ impl CatalogCache {
         let tx = self.connection.unchecked_transaction()?;
         let _guard = ProgressGuard::new(&self.connection, cancel);
         let fingerprint = scope::fingerprint_signature(&fp);
-        let package_id:Option<i64>=sql(tx.query_row("SELECT id FROM package WHERE path_key=?1 AND file_size=?2 AND index_sha=?3 AND modified_ns IS ?4 AND created_ns IS ?5 AND fingerprint_sha=?6 AND expected_casp_count=?7",params![key,fp.file_size as i64,fp.index_sha256.as_slice(),modified,created,fingerprint.as_slice(),fp.casp_count as i64],|r|r.get(0)).optional(),cancel)?;
+        let package_id:Option<(i64,Option<String>)>=sql(tx.query_row("SELECT id,source_identity_json FROM package WHERE path_key=?1 AND file_size=?2 AND index_sha=?3 AND modified_ns IS ?4 AND created_ns IS ?5 AND fingerprint_sha=?6 AND expected_casp_count=?7",params![key,fp.file_size as i64,fp.index_sha256.as_slice(),modified,created,fingerprint.as_slice(),fp.casp_count as i64],|r|Ok((r.get(0)?,r.get(1)?))).optional(),cancel)?;
         timing.lookup_ms = stage.elapsed().as_secs_f64() * 1000.;
         stage = Instant::now();
-        let Some(package_id) = package_id else {
+        let Some((package_id,source_identity)) = package_id else {
             timing.total_ms = total.elapsed().as_secs_f64() * 1000.;
             return Ok((None, timing));
+        };
+        let Some(token_supported)=metadata_epoch::stored_matches(source_identity.as_deref(),package,cancel)? else {
+            timing.total_ms=total.elapsed().as_secs_f64()*1000.;return Ok((None,timing));
         };
         let mut result = CachedPackage::default();
         {
@@ -379,9 +401,11 @@ impl CatalogCache {
         timing.rows_ms = stage.elapsed().as_secs_f64() * 1000.;
         stage = Instant::now();
         validate_complete(package, &result.rows, &result.unsupported)?;
+        if !token_supported {metadata_epoch::authenticate_payloads(package,&result.rows,&result.unsupported,cancel)?;}
         timing.complete_validation_ms = stage.elapsed().as_secs_f64() * 1000.;
         stage = Instant::now();
         package.revalidate(cancel)?;
+        if metadata_epoch::stored_matches(source_identity.as_deref(),package,cancel)?!=Some(token_supported) {return Ok((None,timing));}
         timing.source_after_ms = stage.elapsed().as_secs_f64() * 1000.;
         stage = Instant::now();
         cancelled(cancel)?;
@@ -416,8 +440,15 @@ impl CatalogCache {
         rows: &[CachedPart],
         unsupported: &[CachedUnsupported],
         cancel: &AtomicBool,
-        mut progress: impl FnMut(usize),
+        progress: impl FnMut(usize),
     ) -> Result<StorePackageTimings> {
+        self.store_package_inner(package,rows,unsupported,None,cancel,progress)
+    }
+    /// The supplied epoch was captured before decoding these metadata rows.
+    pub fn store_package_bound_with_progress(&mut self,package:&PackageIndex,rows:&[CachedPart],unsupported:&[CachedUnsupported],epoch:&MetadataSourceEpoch,cancel:&AtomicBool,progress:impl FnMut(usize))->Result<StorePackageTimings> {
+        self.store_package_inner(package,rows,unsupported,Some(epoch),cancel,progress)
+    }
+    fn store_package_inner(&mut self,package:&PackageIndex,rows:&[CachedPart],unsupported:&[CachedUnsupported],original_epoch:Option<&MetadataSourceEpoch>,cancel:&AtomicBool,mut progress:impl FnMut(usize))->Result<StorePackageTimings> {
         let total = Instant::now();
         let mut timings = StorePackageTimings {
             parts: rows.len(),
@@ -433,6 +464,10 @@ impl CatalogCache {
         timings.lease_ms = stage.elapsed().as_secs_f64() * 1000.;
         stage = Instant::now();
         package.revalidate(cancel)?;
+        let epoch=match original_epoch {Some(epoch)=>epoch.clone(),None=>MetadataSourceEpoch::capture_under_lease(package,cancel)?};
+        epoch.validate_under_lease(package,cancel)?;
+        if original_epoch.is_none()||!epoch.has_change_token(){metadata_epoch::authenticate_payloads(package,rows,unsupported,cancel)?;}
+        let identity=epoch.encoded()?;
         timings.source_before_ms = stage.elapsed().as_secs_f64() * 1000.;
         stage = Instant::now();
         let tx = self
@@ -446,6 +481,7 @@ impl CatalogCache {
             package,
             rows,
             unsupported,
+            &identity,
             cancel,
             &mut progress,
         )?;
@@ -453,6 +489,7 @@ impl CatalogCache {
         stage = Instant::now();
         cancelled(cancel)?;
         package.revalidate(cancel)?;
+        epoch.validate_under_lease(package,cancel)?;
         timings.source_after_ms = stage.elapsed().as_secs_f64() * 1000.;
         stage = Instant::now();
         // The Windows read lease excludes source writes/replacements until commit.
@@ -491,13 +528,16 @@ impl CatalogCache {
         }
         let normalized = query.to_lowercase();
         let words = normalized.split_whitespace().collect::<Vec<_>>();
-        let anchor = words
-            .iter()
-            .filter_map(|word| {
-                let chars = word.chars().take(3).collect::<Vec<_>>();
-                (chars.len() == 3).then(|| chars.into_iter().collect::<String>())
-            })
-            .next();
+        let mut anchors = words.iter().filter_map(|word| {
+            word.char_indices()
+                .nth(2)
+                .map(|(start, ch)| &word[..start + ch.len_utf8()])
+        });
+        let anchor = anchors.next();
+        // A missing required secondary gram proves an empty result before
+        // sorting the first anchor's candidates. Use one independent guard
+        // regardless of query length; Rust still checks every query term.
+        let secondary = anchors.rfind(|term| Some(*term) != anchor);
         let mut statement = String::from(
             "SELECT p.path_key,p.source_label,e.entry_index,e.key_type,e.key_group,e.key_instance,e.name,e.body_type,e.payload_sha,e.search_norm FROM part e JOIN package p ON p.id=e.package_id",
         );
@@ -508,10 +548,15 @@ impl CatalogCache {
         }
         if let Some(anchor) = anchor {
             statement.push_str(" JOIN gram g ON g.part_id=e.id AND g.gram=?");
-            values.push(anchor.into());
+            values.push(anchor.to_owned().into());
+        }
+        statement.push_str(" WHERE p.source_identity_json IS NOT NULL");
+        if let Some(secondary) = secondary {
+            statement.push_str(" AND EXISTS (SELECT 1 FROM gram required WHERE required.gram=?)");
+            values.push(secondary.to_owned().into());
         }
         if let Some(body) = body {
-            statement.push_str(" WHERE e.body_type=?");
+            statement.push_str(" AND e.body_type=?");
             values.push((body as i64).into());
         }
         statement.push_str(" ORDER BY e.name COLLATE BINARY,e.key_type,e.key_group,e.key_instance,p.path_key,e.entry_index");
@@ -693,7 +738,7 @@ impl Drop for ProgressGuard<'_> {
 }
 
 const SCHEMA:&str="
-CREATE TABLE IF NOT EXISTS package(id INTEGER PRIMARY KEY,path_key BLOB NOT NULL UNIQUE,path_label TEXT NOT NULL,source_label TEXT NOT NULL,file_size INTEGER NOT NULL,index_sha BLOB NOT NULL,modified_ns TEXT,created_ns TEXT,fingerprint_sha BLOB,expected_casp_count INTEGER NOT NULL DEFAULT -1);
+CREATE TABLE IF NOT EXISTS package(id INTEGER PRIMARY KEY,path_key BLOB NOT NULL UNIQUE,path_label TEXT NOT NULL,source_label TEXT NOT NULL,file_size INTEGER NOT NULL,index_sha BLOB NOT NULL,modified_ns TEXT,created_ns TEXT,fingerprint_sha BLOB,expected_casp_count INTEGER NOT NULL DEFAULT -1,source_identity_json TEXT);
 CREATE TABLE IF NOT EXISTS part(id INTEGER PRIMARY KEY,package_id INTEGER NOT NULL REFERENCES package(id) ON DELETE CASCADE,entry_index INTEGER NOT NULL,key_type INTEGER NOT NULL,key_group INTEGER NOT NULL,key_instance BLOB NOT NULL,name TEXT NOT NULL,body_type INTEGER NOT NULL,search_norm TEXT NOT NULL,payload_sha BLOB NOT NULL,casp_json TEXT NOT NULL,UNIQUE(package_id,entry_index));
 CREATE INDEX IF NOT EXISTS part_body ON part(body_type,name);
 CREATE INDEX IF NOT EXISTS part_name ON part(name,key_type,key_group,key_instance);

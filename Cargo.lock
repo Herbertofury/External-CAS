@@ -125,7 +125,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -136,7 +136,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -161,7 +161,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "x11rb",
 ]
 
@@ -174,7 +174,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 [[package]]
 name = "asc"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "anyhow",
 ]
@@ -376,6 +376,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -464,7 +470,7 @@ dependencies = [
 [[package]]
 name = "build_playerglobal"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "asc",
  "clap",
@@ -1182,7 +1188,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1224,6 +1230,7 @@ dependencies = [
 name = "external-cas"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytemuck",
  "eframe",
  "external-cas-animation",
@@ -1231,6 +1238,7 @@ dependencies = [
  "external-cas-catalog-cache",
  "external-cas-character",
  "external-cas-fidelity",
+ "external-cas-link",
  "external-cas-material",
  "external-cas-room",
  "external-cas-scene",
@@ -1239,6 +1247,7 @@ dependencies = [
  "external-cas-tray",
  "image",
  "rfd",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
@@ -1271,6 +1280,7 @@ version = "0.1.0"
 dependencies = [
  "external-cas-assets",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
@@ -1425,6 +1435,8 @@ dependencies = [
 name = "external-cas-tray"
 version = "0.1.0"
 dependencies = [
+ "external-cas-assets",
+ "flate2",
  "serde",
  "serde_json",
  "sha2",
@@ -1581,7 +1593,7 @@ dependencies = [
 [[package]]
 name = "flv-rs"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "bitflags 2.13.2",
  "thiserror 2.0.21",
@@ -2611,7 +2623,7 @@ dependencies = [
 [[package]]
 name = "naga-agal"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "bitflags 2.13.2",
  "naga",
@@ -2622,7 +2634,7 @@ dependencies = [
 [[package]]
 name = "naga-pixelbender"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "anyhow",
  "naga",
@@ -2701,7 +2713,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3220,7 +3232,7 @@ dependencies = [
 [[package]]
 name = "pixel_bender"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "byteorder",
  "num-derive",
@@ -3642,7 +3654,7 @@ dependencies = [
 [[package]]
 name = "ruffle_common"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "fnv",
  "gc-arena",
@@ -3660,7 +3672,7 @@ dependencies = [
 [[package]]
 name = "ruffle_core"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "async-channel",
  "bitflags 2.13.2",
@@ -3718,7 +3730,7 @@ dependencies = [
 [[package]]
 name = "ruffle_macros"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3728,7 +3740,7 @@ dependencies = [
 [[package]]
 name = "ruffle_render"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "byteorder",
  "enum-map",
@@ -3757,7 +3769,7 @@ dependencies = [
 [[package]]
 name = "ruffle_render_wgpu"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "bytemuck",
  "enum-map",
@@ -3781,7 +3793,7 @@ dependencies = [
 [[package]]
 name = "ruffle_video"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "ruffle_render",
  "slotmap",
@@ -3792,7 +3804,7 @@ dependencies = [
 [[package]]
 name = "ruffle_wstr"
 version = "0.7.1"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 
 [[package]]
 name = "rusqlite"
@@ -3867,7 +3879,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4203,7 +4215,7 @@ dependencies = [
 [[package]]
 name = "swf"
 version = "0.4.0"
-source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=86f1fc8e1425edeec9e79328d3d867d1490d713b#86f1fc8e1425edeec9e79328d3d867d1490d713b"
+source = "git+https://github.com/Herbertofury/ruffle-external-cas?rev=291ffcf83d33ed9054b0bdd8f6f39347c9264ef6#291ffcf83d33ed9054b0bdd8f6f39347c9264ef6"
 dependencies = [
  "bitflags 2.13.2",
  "bitstream-io",
@@ -4271,7 +4283,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4527,7 +4539,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5125,7 +5137,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

@@ -6,10 +6,10 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
-ruffle_core = { git = "https://github.com/Herbertofury/ruffle-external-cas", rev = "86f1fc8e1425edeec9e79328d3d867d1490d713b", default-features = false }
-ruffle_render = { git = "https://github.com/Herbertofury/ruffle-external-cas", rev = "86f1fc8e1425edeec9e79328d3d867d1490d713b", default-features = false }
-ruffle_render_wgpu = { git = "https://github.com/Herbertofury/ruffle-external-cas", rev = "86f1fc8e1425edeec9e79328d3d867d1490d713b" }
-swf = { git = "https://github.com/Herbertofury/ruffle-external-cas", rev = "86f1fc8e1425edeec9e79328d3d867d1490d713b" }
+ruffle_core = { git = "https://github.com/Herbertofury/ruffle-external-cas", rev = "291ffcf83d33ed9054b0bdd8f6f39347c9264ef6", default-features = false }
+ruffle_render = { git = "https://github.com/Herbertofury/ruffle-external-cas", rev = "291ffcf83d33ed9054b0bdd8f6f39347c9264ef6", default-features = false }
+ruffle_render_wgpu = { git = "https://github.com/Herbertofury/ruffle-external-cas", rev = "291ffcf83d33ed9054b0bdd8f6f39347c9264ef6" }
+swf = { git = "https://github.com/Herbertofury/ruffle-external-cas", rev = "291ffcf83d33ed9054b0bdd8f6f39347c9264ef6" }
 external-cas-assets = { path = "../assets" }
 external-cas-fidelity = { path = "../fidelity" }
 external-cas-room = { path = "../room" }
