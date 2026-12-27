@@ -22,6 +22,7 @@ pub mod part_edit;
 pub mod quick_sync;
 pub mod saves;
 pub mod sculpt_edit;
+pub mod verified_forms;
 pub use export::{export_native, export_native_with_progress, NativeExportReceipt};
 pub use draft::{
     ColorShiftStorage, MissingColorShiftPolicy, OutfitColorShift, OutfitSlot, ProjectDraft,

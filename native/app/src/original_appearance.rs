@@ -17,6 +17,8 @@ mod hair;
 pub(crate) use hair::{HeadHairColor, HeadHairSource, project_head_hair_source};
 #[path = "original_appearance_hair_edit.rs"]
 mod hair_edit;
+#[path = "original_outfits.rs"]
+mod outfits;
 pub(crate) use hair_edit::{HairColorEdit, HairColorRegion, plan_independent_hair_colors};
 
 /// Internal snapshot table. It is never itself an original service reply.
@@ -94,6 +96,9 @@ pub(crate) fn project(
             );
         }
         packet.insert("bodyTypes".into(), type_list(types));
+        if let Ok(plan) = outfits::project(form, index) {
+            packet.insert(outfits::PLAN.into(), plan);
+        }
     }
     match tattoo_types(form) {
         Ok(types) => {
@@ -148,12 +153,16 @@ pub(crate) fn attach_head_hair_color(
 pub(crate) fn reply(snapshot: &EditorSnapshot, request: &HostRequest) -> Option<HostReply> {
     match request.name.as_str() {
         READY_NOTIFICATION => return Some(ready_notification(request)),
+        outfits::CURRENT => return Some(match outfits::current(snapshot, request) {
+            Ok(value) => HostReply::Value(value),
+            Err(error) => HostReply::Unavailable(error),
+        }),
         SNAPSHOT_KEY => {
             return Some(HostReply::Unavailable(
                 "The appearance snapshot table is internal editor state.".into(),
             ));
         }
-        PHYSIQUE | BODY_TYPE | TATTOO | PART_OR_TATTOO | HAIR_MATCH | HEAD_HAIR_COLOR => {}
+        PHYSIQUE | BODY_TYPE | TATTOO | PART_OR_TATTOO | HAIR_MATCH | HEAD_HAIR_COLOR | outfits::PLANNED | outfits::SELECT => {}
         _ => return None,
     }
     let response = (|| -> Result<HostValue, String> {
@@ -169,6 +178,9 @@ pub(crate) fn reply(snapshot: &EditorSnapshot, request: &HostRequest) -> Option<
             .ok_or("The current Sim identity is unavailable.")?;
         if packet.get("simId") != Some(&HostValue::String(sim.sim_id.to_string())) {
             return Err("The appearance query belongs to a different Sim.".into());
+        }
+        if matches!(request.name.as_str(), outfits::PLANNED | outfits::SELECT) {
+            return outfits::query(snapshot, packet, request);
         }
         if request.name == PHYSIQUE {
             if request.bridge != HostBridge::SendGameMessage {

@@ -165,7 +165,10 @@ fn two_live_drafts_with_reversible_hue() {
         env::var("EXTERNAL_CAS_OWNER_PROOF_SHA256").unwrap()
     );
     let plan: Plan = serde_json::from_slice(&bytes).unwrap();
-    assert!(matches!(plan.mode.as_str(), "review" | "apply-check-undo"));
+    assert!(matches!(
+        plan.mode.as_str(),
+        "review" | "apply-check-undo" | "apply-check-retain-for-save"
+    ));
     assert_eq!(plan.expected.target.form, 1);
     assert!(plan.expected.target.world.save_slot > 0);
     assert!(plan.expected.pending_preview.is_none());
@@ -265,10 +268,13 @@ fn two_live_drafts_with_reversible_hue() {
         !c.appearance_written && !c.differences.is_empty() && c.current.as_ref() == Some(&observed)
     });
     assert_eq!(selected(&binding, &plan), observed);
-    step(&mut first, &ctx, Job::Undo(edit));
-    assert!(!first.error && first.accepted.is_none());
-    assert_eq!(selected(&binding, &plan), plan.expected);
-    eprintln!("Verified original appearance, wardrobe, history and no pending preview");
+    let retain = plan.mode == "apply-check-retain-for-save";
+    if !retain {
+        step(&mut first, &ctx, Job::Undo(edit));
+        assert!(!first.error && first.accepted.is_none());
+        assert_eq!(selected(&binding, &plan), plan.expected);
+        eprintln!("Verified original appearance, wardrobe, history and no pending preview");
+    }
     assert!(
         conflict,
         "Conflict was not presented against the exact accepted recipient"
@@ -277,9 +283,11 @@ fn two_live_drafts_with_reversible_hue() {
     for p in [&a, &b] {
         assert!(p.source.as_ref().unwrap().valid(&docs));
     }
-    step(&mut second, &ctx, Job::Stash(b));
+    step(&mut second, &ctx, Job::Stash(b.clone()));
     assert!(!second.error && second.pending.is_none());
-    assert_eq!(selected(&binding, &plan), plan.expected);
+    let final_state = if retain { &observed } else { &plan.expected };
+    assert_eq!(&selected(&binding, &plan), final_state);
+    assert!(final_state.pending_preview.is_none());
     for doc in &docs {
         assert_eq!(
             archive
@@ -295,4 +303,30 @@ fn two_live_drafts_with_reversible_hue() {
     eprintln!(
         "Second draft retained independently, changed target identified and stashed without replay"
     );
+    let evidence = serde_json::json!({
+        "schema": "external-cas/two-live-drafts-1",
+        "mode": plan.mode,
+        "plan_sha256": sha256(&bytes),
+        "applied_review": a.review.review, "stashed_review": b.review.review,
+        "original_history": plan.expected.history_node,
+        "applied_history": observed.history_node,
+        "final_history": final_state.history_node,
+        "final_appearance_sha256": final_state.appearance_sha256,
+        "final_wardrobe_sha256": final_state.wardrobe_sha256,
+        "final_color_hex": final_state.part.color_hex, "pending_preview": false,
+        "draft_heads": docs.iter().map(|d| serde_json::json!({"tab":d.key, "generation":d.generation}))
+            .collect::<Vec<_>>(),
+        "conflict_detected": conflict, "second_applied": false, "save_requested": false,
+        "reload_verified": false,
+    });
+    use std::io::Write;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(folder.join("verified-outcome.json"))
+        .unwrap();
+    output
+        .write_all(&serde_json::to_vec(&evidence).unwrap())
+        .unwrap();
+    output.sync_all().unwrap();
 }

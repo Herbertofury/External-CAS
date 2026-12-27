@@ -28,7 +28,7 @@ use std::{
 const MAGIC: &[u8; 8] = b"ECASSCN1";
 // The typed swatch changes the row codec. Reuse the bounded database and
 // let its existing eviction retire earlier rows with different codec keys.
-const VERSION: u32 = 3;
+const VERSION: u32 = 5;
 const DATABASE_VERSION: i32 = 1;
 const APPLICATION_ID: i32 = 0x45435343;
 const MAX_ROW: usize = 128 * 1024 * 1024;
@@ -383,6 +383,7 @@ struct Part {
     rgba: usize,
     size: [u32; 2],
     normal_map: Option<NormalPlane>,
+    ambient_map: Option<AmbientPlane>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -391,6 +392,14 @@ struct NormalPlane {
     size: [u32; 2],
     uv_transform: [u32; 4],
     scale: u32,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AmbientPlane {
+    rgba: usize,
+    packed_uv1: usize,
+    size: [u32; 2],
+    levels: u32,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -633,6 +642,15 @@ pub(crate) fn encode(
                         scale: plane.scale.to_bits(),
                     })
                 }).transpose()?,
+                ambient_map: part.ambient_map.as_ref().map(|plane| {
+                    plane.validate(part.vertices.len(), 8192)?;
+                    Ok::<_, String>(AmbientPlane {
+                        rgba: blobs.shared(&plane.rgba)?,
+                        packed_uv1: blobs.add(bytemuck::cast_slice(&plane.packed_uv1))?,
+                        size: plane.size,
+                        levels: plane.levels,
+                    })
+                }).transpose()?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -763,6 +781,12 @@ fn preflight(metadata: &Metadata, blobs: &[&[u8]], meta_bytes: usize) -> Result<
             if atlases.insert(plane.rgba) {
                 charge(blob(blobs, plane.rgba)?.len())?;
             }
+        }
+        if let Some(plane) = &part.ambient_map {
+            if atlases.insert(plane.rgba) {
+                charge(blob(blobs, plane.rgba)?.len())?;
+            }
+            charge(blob(blobs, plane.packed_uv1)?.len())?;
         }
     }
     for value in &metadata.geometry {
@@ -1385,28 +1409,37 @@ pub(crate) fn decode(
         {
             return Err("Prepared atlas extent differs".into());
         }
-        let rgba = if let Some(rgba) = atlas.get(&part.rgba) {
-            Arc::clone(rgba)
-        } else {
-            let rgba: Arc<[u8]> = blob(&blobs, part.rgba)?.into();
-            atlas.insert(part.rgba, rgba.clone());
-            rgba
+        let mut shared_plane = |id| -> Result<Arc<[u8]>, String> {
+            if let Some(bytes) = atlas.get(&id) {
+                return Ok(Arc::clone(bytes));
+            }
+            let bytes: Arc<[u8]> = blob(&blobs, id)?.into();
+            atlas.insert(id, bytes.clone());
+            Ok(bytes)
         };
+        let rgba = shared_plane(part.rgba)?;
         let normal_map = part.normal_map.as_ref().map(|plane| {
-            let rgba = if let Some(rgba) = atlas.get(&plane.rgba) {
-                rgba.clone()
-            } else {
-                let rgba: Arc<[u8]> = blob(&blobs, plane.rgba)?.into();
-                atlas.insert(plane.rgba, rgba.clone());
-                rgba
-            };
             let normal = viewport::PreviewNormal {
-                rgba, size: plane.size,
+                rgba: shared_plane(plane.rgba)?, size: plane.size,
                 uv_transform: plane.uv_transform.map(f32::from_bits),
                 scale: f32::from_bits(plane.scale),
             };
             normal.validate(8192)?;
             Ok::<_, String>(normal)
+        }).transpose()?;
+        let ambient_map = part.ambient_map.as_ref().map(|plane| {
+            let uv_bytes = blob(&blobs, plane.packed_uv1)?;
+            if uv_bytes.len() != values.len() * std::mem::size_of::<[i16; 2]>() {
+                return Err("Prepared packed ambient UV1 extent differs".into());
+            }
+            let ambient = viewport::PreviewAmbient {
+                rgba: shared_plane(plane.rgba)?,
+                size: plane.size,
+                levels: plane.levels,
+                packed_uv1: uv_bytes.chunks_exact(4).map(bytemuck::pod_read_unaligned).collect(),
+            };
+            ambient.validate(values.len(), 8192)?;
+            Ok::<_, String>(ambient)
         }).transpose()?;
         parts.push(viewport::MeshPart {
             vertices: values,
@@ -1414,6 +1447,7 @@ pub(crate) fn decode(
             rgba,
             texture_size: part.size,
             normal_map,
+            ambient_map,
         });
     }
     let geometry = metadata
@@ -2003,6 +2037,12 @@ mod tests {
                         uv_transform: [-0., 0.5, 1., 2.],
                         scale: 0.75,
                     }),
+                    ambient_map: Some(viewport::PreviewAmbient {
+                        rgba: (0..20u8).collect::<Vec<_>>().into(),
+                        size: [2, 2],
+                        levels: 2,
+                        packed_uv1: vec![[-16384, 16383], [0, 32767], [32767, -32768]],
+                    }),
                 }],
                 geometry: vec![geometry],
                 rig,
@@ -2051,6 +2091,12 @@ mod tests {
         assert_eq!(source.size, restored.size);
         assert_eq!(source.uv_transform.map(f32::to_bits), restored.uv_transform.map(f32::to_bits));
         assert_eq!(source.scale.to_bits(), restored.scale.to_bits());
+        let source_ambient = scene.parts[0].ambient_map.as_ref().unwrap();
+        let restored_ambient = decoded.parts[0].ambient_map.as_ref().unwrap();
+        assert_eq!(source_ambient.rgba, restored_ambient.rgba);
+        assert_eq!(source_ambient.size, restored_ambient.size);
+        assert_eq!(source_ambient.levels, restored_ambient.levels);
+        assert_eq!(source_ambient.packed_uv1, restored_ambient.packed_uv1);
         assert_eq!(scene.geometry[0].original, decoded.geometry[0].original);
         assert_eq!(
             geo_vertices(&scene.geometry[0].vertices).unwrap(),

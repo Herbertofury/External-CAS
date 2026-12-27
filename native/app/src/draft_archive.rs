@@ -4,9 +4,13 @@ use external_cas_tray::{
     DocumentSummary, MAX_FILE_BYTES, MAX_PROJECT_BYTES, ProjectDraft, ProjectManifest,
     TrayDocument, live_draft::LiveDraftSource, native_snapshot::NativeSnapshotSource, saves::SaveDraftSource, sha256,
 };
+use external_cas_tray::verified_forms::{
+    VerifiedForms, draft::{AppearanceDraft, MAX_ARCHIVE_BYTES, rebase::{RebaseChoice, RebaseEvidence, RebaseKey, RebaseReview}},
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
@@ -83,6 +87,31 @@ pub struct Archive {
     conn: Connection,
     stage_advance: Option<(String, u64, StageVersion)>,
 }
+
+#[derive(Clone)]
+pub(crate) struct AppearanceHead {
+    pub(crate) id: String,
+    pub(crate) form_flag: u32,
+    pub(crate) revision: String,
+}
+
+const APPEARANCE_BRANCH_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS appearance_branches_v1 (
+    branch TEXT PRIMARY KEY NOT NULL,
+    export_sha256 TEXT NOT NULL,
+    form_flag INTEGER NOT NULL,
+    revision TEXT NOT NULL,
+    journal_sha256 TEXT NOT NULL,
+    journal BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS appearance_rebases_v1 (
+    branch TEXT NOT NULL,
+    result_revision TEXT NOT NULL,
+    evidence BLOB NOT NULL,
+    evidence_sha256 TEXT NOT NULL,
+    PRIMARY KEY (branch, result_revision),
+    FOREIGN KEY (branch) REFERENCES appearance_branches_v1(branch)
+) WITHOUT ROWID;";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StageVersion {
@@ -289,6 +318,7 @@ impl Archive {
             migrate_snapshot_revisions(&tx)?;
             tx.pragma_update(None, "user_version", 4).map_err(error)?;
         }
+        tx.execute_batch(APPEARANCE_BRANCH_SCHEMA).map_err(error)?;
         if check_database_paths(&database)? != Some(identity) {
             return Err("The draft archive changed identity during schema verification".into());
         }
@@ -308,6 +338,104 @@ impl Archive {
             return Err("The draft archive moved or changed filesystem identity".into());
         }
         Ok(())
+    }
+
+    pub(crate) fn appearance_heads(&self, seal: &VerifiedForms) -> Result<Vec<AppearanceHead>> {
+        self.check_identity()?;
+        let mut statement=self.conn.prepare(
+            "SELECT branch, form_flag, revision FROM appearance_branches_v1
+             WHERE export_sha256 = ?1 ORDER BY form_flag, branch",
+        ).map_err(error)?;
+        let rows=statement.query_map([seal.export_sha256()],|row|Ok(AppearanceHead {
+            id:row.get(0)?, form_flag:row.get(1)?, revision:row.get(2)?,
+        })).map_err(error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(error)
+    }
+
+    pub(crate) fn put_appearance_branch(
+        &mut self, draft:&AppearanceDraft, expected_revision:Option<&str>,
+    )->Result<()> {
+        self.write_appearance_branch(draft,expected_revision,None)
+    }
+
+    pub(crate) fn appearance_rebase_heads_current(&self,draft:&AppearanceDraft,evidence:&RebaseEvidence)->Result<bool>{
+        self.check_identity()?;
+        appearance_rebase_heads_match(&self.conn,draft,evidence)
+    }
+
+    pub(crate) fn put_appearance_rebase(
+        &mut self,draft:&AppearanceDraft,review:&RebaseReview,decisions:&BTreeMap<RebaseKey,RebaseChoice>,
+    )->Result<()>{
+        let evidence=review.evidence();
+        self.write_appearance_branch(draft,Some(&evidence.current_revision),Some((evidence,decisions)))
+    }
+
+    fn write_appearance_branch(
+        &mut self,draft:&AppearanceDraft,expected_revision:Option<&str>,
+        rebase:Option<(&RebaseEvidence,&BTreeMap<RebaseKey,RebaseChoice>)>,
+    )->Result<()>{
+        self.check_identity()?;
+        if draft.predecessor_revision()!=expected_revision
+            || expected_revision.is_none()&&draft.history_position()!=(0,0)
+        {
+            return Err("Publish only a fresh local branch or its exact next revision.".into())
+        }
+        let bytes=draft.archive_bytes().map_err(error)?;
+        let digest=sha256(&bytes);
+        let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(error)?;
+        if let Some((evidence,_))=rebase
+            && !appearance_rebase_heads_match(&tx,draft,evidence)?
+        {
+            return Err("The reviewed current or incoming branch changed. Review again.".into());
+        }
+        let written=if let Some(expected)=expected_revision{
+            tx.execute(
+                "UPDATE appearance_branches_v1 SET revision = ?1, journal_sha256 = ?2, journal = ?3
+                 WHERE branch = ?4 AND export_sha256 = ?5 AND form_flag = ?6 AND revision = ?7",
+                params![draft.revision(),digest,bytes,draft.id(),draft.source().export_sha256,
+                    draft.source().form_flag,expected],
+            ).map_err(error)?
+        }else{
+            tx.execute(
+                "INSERT OR IGNORE INTO appearance_branches_v1
+                 (branch, export_sha256, form_flag, revision, journal_sha256, journal)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![draft.id(),draft.source().export_sha256,draft.source().form_flag,draft.revision(),digest,bytes],
+            ).map_err(error)?
+        };
+        if written!=1{return Err("The local appearance branch already exists or its revision changed.".into())}
+        if let Some((evidence,decisions))=rebase {
+            let choices=decisions.iter().collect::<Vec<_>>();
+            let receipt=serde_json::to_vec(&(evidence,choices)).map_err(error)?;
+            tx.execute(
+                "INSERT INTO appearance_rebases_v1 (branch,result_revision,evidence,evidence_sha256)
+                 VALUES (?1,?2,?3,?4)",
+                params![draft.id(),draft.revision(),receipt,sha256(&receipt)],
+            ).map_err(error)?;
+        }
+        if check_database_paths(&self.database)?!=Some(self.identity){
+            return Err("The local appearance archive changed filesystem identity.".into())
+        }
+        tx.commit().map_err(error)
+    }
+
+    pub(crate) fn restore_appearance_branch(
+        &self, seal:&VerifiedForms, head:&AppearanceHead,
+    )->Result<AppearanceDraft> {
+        self.check_identity()?;
+        let (digest,bytes):(String,Option<Vec<u8>>)=self.conn.query_row(
+            "SELECT journal_sha256, CASE WHEN length(journal) BETWEEN 1 AND ?1 THEN journal END
+             FROM appearance_branches_v1
+             WHERE branch=?2 AND export_sha256=?3 AND form_flag=?4 AND revision=?5",
+            params![MAX_ARCHIVE_BYTES as i64,head.id,seal.export_sha256(),head.form_flag,head.revision],
+            |row|Ok((row.get(0)?,row.get(1)?)),
+        ).optional().map_err(error)?.ok_or("The local appearance branch changed or belongs to another seal.")?;
+        let bytes=bytes.ok_or("The local appearance archive exceeds its read budget.")?;
+        let draft=seal.restore_appearance_branch(&bytes,&digest).map_err(error)?;
+        if draft.id()!=head.id||draft.revision()!=head.revision||draft.source().form_flag!=head.form_flag{
+            return Err("The local appearance archive head differs from its recorded identity.".into())
+        }
+        Ok(draft)
     }
 
     pub fn heads(&self) -> Result<Vec<StoredHead>> {
@@ -668,6 +796,23 @@ impl Archive {
         }
         tx.commit().map_err(error)
     }
+}
+
+fn appearance_rebase_heads_match(conn:&Connection,draft:&AppearanceDraft,evidence:&RebaseEvidence)->Result<bool>{
+    if draft.id()!=evidence.current_branch||draft.id()==evidence.incoming_branch{
+        return Ok(false)
+    }
+    conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM appearance_branches_v1 AS c,appearance_branches_v1 AS i
+            WHERE c.branch=?1 AND c.revision=?2 AND c.export_sha256=?3 AND c.form_flag=?4
+              AND i.branch=?5 AND i.revision=?6 AND i.export_sha256=c.export_sha256
+              AND i.form_flag=c.form_flag AND i.journal_sha256=?7 AND c.journal_sha256=?8
+        )",
+        params![draft.id(),evidence.current_revision,draft.source().export_sha256,draft.source().form_flag,
+            evidence.incoming_branch,evidence.incoming_revision,evidence.incoming_archive_sha256,evidence.current_archive_sha256],
+        |row|row.get(0),
+    ).map_err(error)
 }
 
 fn read_staged(conn: &Connection, tab: &str, generation: i64) -> Result<Staged> {

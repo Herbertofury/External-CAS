@@ -205,6 +205,198 @@ fn host_object<const N: usize>(fields: [(&str, HostValue); N]) -> HostValue {
     HostValue::Object(fields.into_iter().map(|(name, value)| (name.into(), value)).collect())
 }
 
+/// Build the source selector from the complete working household. It can
+/// display the observed names and select a document without a portrait lease.
+pub(crate) fn working_household_refresh(
+    editor: &EditorSnapshot,
+    draft: &ProjectDraft,
+    save_roster: Option<&ProjectDraft>,
+) -> Result<SkewerRefresh, String> {
+    use HostValue as V;
+    let sim = editor.sim.as_ref().filter(|_| editor.ready).ok_or("The active editor Sim is unobserved")?;
+    let roster = save_roster.unwrap_or(draft);
+    let members = roster.appearance().map_err(|err| err.to_string())?;
+    let current = members.iter().find(|row| row.sim_id == sim.sim_id).ok_or("The household does not own the active Sim")?;
+    let size = u32::try_from(members.len()).map_err(|_| "The household has too many selector rows")?;
+    let working;
+    let active = if let Some(save_roster) = save_roster {
+        working = draft.appearance().map_err(|err| err.to_string())?.into_iter()
+            .find(|member| member.sim_id == sim.sim_id).ok_or("The native Save tab does not own the active Sim")?;
+        if working_save_count(save_roster, draft, &working)?.0 != size
+            || verified_active_id(sim, &working)? != Some(current.sim_id)
+        {
+            return Err("The active Save tab does not match the verified household roster".into());
+        }
+        &working
+    } else {
+        let replies = original_household_replies(editor, draft, current)?;
+        if replies.get("CASGetNumSimsInFamily") != Some(&count_reply(size)) {
+            return Err("The current working document does not prove a complete multi-member household".into());
+        }
+        current
+    };
+    if size < 2 {
+        return Err("The current working document does not prove a complete multi-member household".into());
+    }
+    let mut rows = Vec::with_capacity(members.len());
+    let mut ids = BTreeSet::new();
+    for (index, row) in members.iter().enumerate() {
+        let selected = row.sim_id == current.sim_id;
+        let (member, source) = if selected { (active, draft) } else { (row, roster) };
+        if index != row.sim_index || member.sim_id == 0 || !ids.insert(member.sim_id)
+            || member.extended_species != Some(1) || member.occult_types != Some(1)
+            || member.current_occult_types.is_some_and(|kind| kind != 1)
+            || !member.occult_forms.is_empty() || member.occult_form_available == Some(true)
+            || external_cas_tray::sha256(&member.base.native.bytes) != member.base.native.sha256
+            || verified_base_slot(source, member).is_err()
+        {
+            return Err("The working roster requires exact Human base records with verified outfit slots".into());
+        }
+        let first = stored_name(member, 5)?;
+        let last = stored_name(member, 6)?;
+        if selected && (first != sim.first_name || last != sim.last_name) {
+            return Err("The selected roster member name differs from verified SimInfo".into());
+        }
+        let age = member.age.and_then(|age| i32::try_from(age).ok()).ok_or("Native roster age is unobserved")?;
+        let index = i32::try_from(index).map_err(|_| "Native roster index exceeds int32")?;
+        rows.push(host_object([
+            ("index", V::Number(f64::from(index))),
+            ("simId", V::String(member.sim_id.to_string())),
+            ("firstName", V::String(first.into())),
+            ("lastName", V::String(last.into())),
+            ("age", V::Number(f64::from(age))),
+            ("speciesType", V::Number(1.0)),
+            ("isNew", V::Bool(false)),
+            ("occultType", V::Number(1.0)),
+            ("allOccultTypes", V::Number(1.0)),
+            ("occultLayer", V::Number(0.0)),
+            ("selected", V::Bool(selected)),
+            ("loadIcon", V::Bool(false)),
+        ]));
+    }
+    Ok(SkewerRefresh {
+        revision: editor.revision,
+        packet: host_object([
+            ("sim_data", V::List(rows)),
+            ("sim_occult_data", V::List(Vec::new())),
+            ("selected_sim", V::Number(f64::from(i32::try_from(current.sim_index).map_err(|_| "Selector index exceeds int32")?))),
+            ("selected_layer", V::Number(0.0)),
+        ]),
+        scope: SkewerScope::WorkingHousehold,
+    })
+}
+
+/// The full saved roster is read-only. Each Hub tab retains its own editable
+/// Sim draft, so applying the roster cannot replace that tab's changed bytes.
+pub(crate) fn working_save_count(
+    roster: &ProjectDraft, draft: &ProjectDraft, member: &SimAppearance,
+) -> Result<(u32, HostValue), String> {
+    let roster_source = roster.save_source().ok_or("The household roster has no native Save source")?;
+    let source = draft.save_source().ok_or("The working Sim has no native Save source")?;
+    let metadata = saved_member_metadata(draft, member)?;
+    if source.path != roster_source.path || source.revision != roster_source.revision
+        || source.household_id.is_some() || source.sim_ids.len() != 1
+        || roster_source.household_id.is_none()
+        || metadata.household_id != roster_source.household_id.map(|id| id.0)
+    {
+        return Err("The working Sim and saved household disagree on source identity".into());
+    }
+    let rows = roster.appearance().map_err(|err| err.to_string())?;
+    let row = rows.iter().find(|row| row.sim_id == member.sim_id).ok_or("The saved household has no matching Sim")?;
+    let count = roster.verified_save_household_count(row.sim_index, row.sim_id, &row.base.native.bytes)
+        .filter(|count| *count as usize == rows.len())
+        .ok_or("The native Save roster is incomplete")?;
+    Ok((count, count_reply(count)))
+}
+
+fn stored_name(member: &SimAppearance, number: u32) -> Result<&str, String> {
+    let native = &member.base.native;
+    let mut fields = native.fields.iter().filter(|field| field.number == number);
+    let field = fields.next().ok_or("A native roster name is absent")?;
+    if field.wire != 2 || fields.next().is_some() {
+        return Err("A native roster name is ambiguous".into());
+    }
+    Ok(std::str::from_utf8(native.bytes.get(field.payload_range.clone())
+        .ok_or("A native roster name lies outside the record")?).map_err(|_| "A native roster name is not UTF-8")?)
+}
+
+/// The Save parser already read and pinned this member's SimData. Reuse its
+/// exact current bytes and ordered selection without reopening the save.
+pub(crate) fn saved_member_metadata(draft: &ProjectDraft, member: &SimAppearance) -> Result<external_cas_tray::SimMetadata, String> {
+    let source = draft.save_source().ok_or("The working draft was not read from a native save")?;
+    let native = &member.base.native;
+    if member.sim_id == 0 || source.sim_ids.get(member.sim_index).map(|id| id.0) != Some(member.sim_id)
+        || external_cas_tray::sha256(&native.bytes) != native.sha256
+    {
+        return Err("The native Save member does not match the verified selection".into());
+    }
+    let mut ids = native.fields.iter().filter(|field| field.number == 4);
+    let household_id = match ids.next() {
+        Some(field) if field.wire == 1 && ids.next().is_none() => {
+            let bytes = native.bytes.get(field.payload_range.clone())
+                .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok()).ok_or("Save member household ID has invalid wire extent")?;
+            Some(u64::from_le_bytes(bytes))
+        }
+        Some(_) => return Err("Save member household ID is ambiguous".into()),
+        None => None,
+    };
+    if source.household_id.is_some_and(|id| Some(id.0) != household_id) {
+        return Err("The Save member belongs to a different household".into());
+    }
+    Ok(external_cas_tray::SimMetadata {
+        sim_id: Some(member.sim_id),
+        household_id,
+        first_name: stored_name(member, 5)?.into(),
+        last_name: stored_name(member, 6)?.into(),
+        gender: member.gender.map(u64::from),
+        age: member.age.map(u64::from),
+        skin_tone: member.base.skin_tone,
+        native_sha256: native.sha256.clone(),
+    })
+}
+
+/// Rebind view selection only. Numeric source row indices never select an
+/// arbitrary outfit, form, or document.
+pub(crate) fn working_member_slot(draft: &ProjectDraft, sim_id: u64) -> Result<usize, String> {
+    let members = draft.appearance().map_err(|err| err.to_string())?;
+    let mut matched = members.iter().filter(|member| member.sim_id == sim_id && sim_id != 0);
+    let member = matched.next().ok_or("The requested Sim is not a member of the working household")?;
+    if matched.next().is_some() {
+        return Err("The requested working household Sim is ambiguous".into());
+    }
+    let count = u32::try_from(members.len()).map_err(|_| "The working roster exceeds its slot budget")?;
+    let mut tray_households = draft.documents().iter().filter_map(|document| match &document.summary {
+        DocumentSummary::Household(summary) => Some(summary),
+        _ => None,
+    });
+    let verified = if let Some(family) = tray_households.next() {
+        tray_households.next().is_none() && family_count(family, member).ok() == Some(count_reply(count))
+    } else {
+        draft.verified_save_household_count(member.sim_index, sim_id, &member.base.native.bytes) == Some(count)
+    };
+    if count < 2 || !verified {
+        return Err("The current working draft no longer proves the selected household".into());
+    }
+    verified_base_slot(draft, member)
+}
+
+fn verified_base_slot(draft: &ProjectDraft, member: &SimAppearance) -> Result<usize, String> {
+    let mut slots = draft.slot_view().enumerate().filter(|(_, slot)| {
+        slot.sim_id == member.sim_id && slot.sim_index == member.sim_index && slot.occult_form_index.is_none()
+            && slot.native_sim_sha256 == member.base.native.sha256
+    });
+    let first = slots.next().ok_or("The requested Sim has no verified base outfit slot")?;
+    if let Some(outfit) = member.base.current_outfit_match {
+        if first.1.outfit_index == outfit {
+            return Ok(first.0);
+        }
+        if let Some((slot, _)) = slots.find(|(_, row)| row.outfit_index == outfit) {
+            return Ok(slot);
+        }
+    }
+    Ok(first.0)
+}
+
 /// Bind reads to the same ready editor context that qualifies CASGetSimInfo.
 /// The Snapshot revision and the native draft identity are checked by the
 /// publisher before it calls this function. No provider has yet supplied the
@@ -219,6 +411,17 @@ pub(crate) fn original_household_replies(
     };
     let mut replies = active_sim_reply(sim, native)?;
     if replies.is_empty() {
+        return Ok(replies);
+    }
+    if native.sim_index == 0 && match (draft.live_source(), draft.snapshot_source()) {
+        (Some(source), None) => source.sim_id.0 == native.sim_id,
+        (None, Some(source)) => source.sim_id.0 == native.sim_id && !draft.is_changed(),
+        _ => false,
+    } {
+        replies.insert(
+            external_cas_source_ui::actor::STANDALONE_DOCUMENT_KEY.into(),
+            HostValue::String(native.sim_id.to_string()),
+        );
         return Ok(replies);
     }
     let mut households = draft
@@ -457,7 +660,7 @@ mod tests {
         }
         assert_eq!(
             original_household_replies(&editor, &draft, &native).unwrap().keys().collect::<Vec<_>>(),
-            vec!["GetActiveSim"],
+            vec![external_cas_source_ui::actor::STANDALONE_DOCUMENT_KEY, "GetActiveSim"],
         );
         assert!(standalone_portrait_refresh(&editor, &draft, 10, 1, exact).is_err());
         assert!(standalone_portrait_refresh(&editor, &draft, 11, 1, "stale portrait").is_err());
@@ -666,6 +869,96 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a reviewed local save with an ordinary complete household"]
+    fn retained_save_working_roster_selects_a_second_native_owner_without_replacing_the_draft() {
+        use external_cas_tray::saves::{SaveDocument, SaveSelection};
+        let path = std::env::var_os("EXTERNAL_CAS_HOUSEHOLD_SAVE").expect("select reviewed native save");
+        let save = SaveDocument::open(path).unwrap();
+        let snapshot = |draft: &ProjectDraft, member: &SimAppearance, revision| {
+            let metadata = saved_member_metadata(draft, member).unwrap();
+            let stored = save.summary().sims.iter().find(|row| row.id.0 == member.sim_id).unwrap();
+            assert_eq!((&metadata.first_name, &metadata.last_name), (&stored.first_name, &stored.last_name));
+            EditorSnapshot {
+                revision,
+                ready: true,
+                sim: Some(ObservedSimInfo {
+                    sim_id: member.sim_id,
+                    first_name: metadata.first_name,
+                    last_name: metadata.last_name,
+                    age: member.age, gender: member.gender, species_type: member.extended_species,
+                    observed_fields: [("occultLayer".into(), HostValue::Number(0.0))].into(),
+                }),
+                ..Default::default()
+            }
+        };
+        let (draft, first, second, initial) = save.summary().households.iter().filter(|row| row.sim_ids.len() >= 2)
+            .find_map(|household| {
+                let draft = save.import_draft(SaveSelection::Household(household.id)).ok()?;
+                let mut members = draft.appearance().ok()?.into_iter();
+                let first = members.next()?;
+                let second = members.next()?;
+                let initial = working_household_refresh(&snapshot(&draft, &first, 7), &draft, None).ok()?;
+                Some((draft, first, second, initial))
+            }).expect("retained save contains a complete ordinary household");
+        let before = draft.native_sims().unwrap();
+        let revision = draft.revision();
+        assert!(initial.scope == SkewerScope::WorkingHousehold);
+        let slot = working_member_slot(&draft, second.sim_id).unwrap();
+        let selected = draft.slot_at(slot).unwrap();
+        assert_ne!(selected.sim_id, first.sim_id);
+        assert_eq!(selected.sim_id, second.sim_id);
+        assert_eq!(selected.native_sim_sha256, second.base.native.sha256);
+        let confirm = working_household_refresh(&snapshot(&draft, &second, 8), &draft, None).unwrap();
+        let HostValue::Object(packet) = confirm.packet else { panic!("expected source packet") };
+        assert_eq!(packet["selected_sim"], HostValue::Number(second.sim_index as f64));
+        let HostValue::List(rows) = &packet["sim_data"] else { panic!("expected source roster") };
+        let HostValue::Object(selected) = &rows[second.sim_index] else { panic!("expected source row") };
+        assert_eq!(selected["simId"], HostValue::String(second.sim_id.to_string()));
+        assert_eq!(selected["loadIcon"], HostValue::Bool(false));
+        assert_eq!(draft.revision(), revision);
+        assert_eq!(draft.native_sims().unwrap(), before);
+
+        // Stage a real local part change on the first member and confirm that
+        // choosing the second member does not roll back or copy that edit.
+        let (slot, replacement) = draft.slot_view().filter(|slot| slot.sim_id == first.sim_id)
+            .find_map(|slot| draft.slot_view()
+                .find(|other| other.body_type == slot.body_type && other.part_id != slot.part_id)
+                .map(|other| (slot.clone(), other.part_id)))
+            .expect("the retained household has another observed part of the same body type");
+        let mut edited = draft.clone();
+        edited.apply_slot(revision, &slot, replacement, slot.body_type).unwrap();
+        let edited_revision = edited.revision();
+        let edited_before = edited.native_sims().unwrap();
+        assert_ne!(edited_before[first.sim_index], before[first.sim_index]);
+        assert_eq!(edited_before[second.sim_index], before[second.sim_index]);
+        let peer_slot = working_member_slot(&edited, second.sim_id).unwrap();
+        assert_eq!(edited.slot_at(peer_slot).unwrap().sim_id, second.sim_id);
+        assert!(working_household_refresh(&snapshot(&edited, &second, 9), &edited, None).is_ok());
+        assert_eq!(edited.revision(), edited_revision);
+        assert_eq!(edited.native_sims().unwrap(), edited_before);
+
+        // The Hub keeps separate editable Save tabs. Neither selecting the
+        // peer nor constructing its source selector uses a mutable roster.
+        use external_cas_tray::saves::SaveId;
+        let mut independent = save.import_draft(SaveSelection::Sim(SaveId(first.sim_id))).unwrap();
+        let single_slot = independent.slot_view().find(|single| *single == &slot).unwrap().clone();
+        independent.apply_slot(0, &single_slot, replacement, single_slot.body_type).unwrap();
+        let old_tab = independent.appearance().unwrap().remove(0);
+        let old_bytes = independent.native_sims().unwrap();
+        let old_roster = working_household_refresh(&snapshot(&independent, &old_tab, 10), &independent, Some(&draft)).unwrap();
+        assert!(old_roster.scope == SkewerScope::WorkingHousehold);
+        let peer_tab = save.import_draft(SaveSelection::Sim(SaveId(second.sim_id))).unwrap();
+        let new_tab = peer_tab.appearance().unwrap().remove(0);
+        assert_eq!(new_tab.sim_index, 0);
+        let new_roster = working_household_refresh(&snapshot(&peer_tab, &new_tab, 11), &peer_tab, Some(&draft)).unwrap();
+        let HostValue::Object(packet) = new_roster.packet else { panic!("expected source packet") };
+        assert_eq!(packet["selected_sim"], HostValue::Number(second.sim_index as f64));
+        assert_eq!(peer_tab.native_sims().unwrap(), vec![before[second.sim_index]]);
+        assert_eq!(independent.native_sims().unwrap(), old_bytes);
+        assert_eq!(draft.native_sims().unwrap(), before);
+    }
+
+    #[test]
     #[ignore = "requires a reviewed local save copy with a complete household"]
     fn retained_save_reply_requires_an_exact_complete_household_import() {
         use external_cas_tray::saves::{SaveDocument, SaveSelection};
@@ -673,13 +966,17 @@ mod tests {
         let path = std::env::var_os("EXTERNAL_CAS_HOUSEHOLD_SAVE")
             .expect("select a reviewed local save copy");
         let save = SaveDocument::open(path).unwrap();
-        let (household, draft) = save.summary().households.iter().find_map(|household| {
+        let (household, draft, peer) = save.summary().households.iter().find_map(|household| {
             let draft = save.import_draft(SaveSelection::Household(household.id)).ok()?;
-            let native = draft.appearance().ok()?.into_iter().next()?;
-            (household.sim_ids.len() > 1
-                && native.age.is_some() && native.gender.is_some() && native.extended_species.is_some()
-                && draft.verified_save_household_count(native.sim_index, native.sim_id, &native.base.native.bytes).is_some())
-                .then_some((household, draft))
+            let mut rows = draft.appearance().ok()?.into_iter();
+            let native = rows.next()?;
+            let eligible = |sim: &SimAppearance| {
+                sim.age.is_some() && sim.gender.is_some() && sim.extended_species.is_some()
+                    && draft.verified_save_household_count(sim.sim_index, sim.sim_id, &sim.base.native.bytes).is_some()
+            };
+            if !eligible(&native) { return None; }
+            let peer = rows.find(eligible)?;
+            Some((household, draft, peer))
         }).expect("reviewed save must contain a complete native household with at least two members");
         let native = draft.appearance().unwrap().remove(0);
         let editor = EditorSnapshot {
@@ -701,6 +998,16 @@ mod tests {
         assert_eq!(replies.len(), 2);
         assert!(draft.verified_save_household_count(1, native.sim_id, &native.base.native.bytes).is_none());
         assert!(draft.verified_save_household_count(0, native.sim_id, &[]).is_none());
+        let mut peer_editor = editor.clone();
+        let peer_sim = peer_editor.sim.as_mut().unwrap();
+        peer_sim.sim_id = peer.sim_id;
+        peer_sim.age = peer.age;
+        peer_sim.gender = peer.gender;
+        peer_sim.species_type = peer.extended_species;
+        let peer_replies = original_household_replies(&peer_editor, &draft, &peer).unwrap();
+        assert_eq!(peer_replies.get("CASGetNumSimsInFamily"), Some(&count_reply(count)));
+        assert_eq!(peer_replies.get("GetActiveSim"), Some(&HostValue::String(peer.sim_id.to_string())));
+        assert!(original_household_replies(&editor, &draft, &peer).is_err());
 
         let partial = save.import_draft(SaveSelection::Sim(household.sim_ids[0])).unwrap();
         let partial_sim = partial.appearance().unwrap().remove(0);

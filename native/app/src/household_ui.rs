@@ -3,8 +3,8 @@
 #[path = "original_household.rs"]
 mod original_household;
 pub(crate) use original_household::{
-    ObservedPortraitRow, base_portrait_refresh, original_household_replies,
-    standalone_portrait_refresh,
+    original_household_replies,
+    saved_member_metadata, standalone_portrait_refresh, working_household_refresh, working_member_slot, working_save_count,
 };
 
 use crate::{library::SourcePin, trait_metadata::TraitSnapshot};

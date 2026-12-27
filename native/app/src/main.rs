@@ -62,11 +62,14 @@ use std::{
 struct Startup {
     workspace: bool,
     workspace_sources: Vec<PathBuf>,
+    workspace_forms: Option<(PathBuf, String)>,
     workspace_live: Option<PathBuf>,
     workspace_owner: Option<external_cas_link::owner::OwnerBinding>,
     workspace_record: Option<(PathBuf,String)>,
     workspace_preview: bool,
     workspace_open_active: bool,
+    workspace_open_household: bool,
+    workspace_live_member: Option<u64>,
     workspace_review: bool,
     workspace_page: Option<hub::Page>,
     workspace_member: Option<u64>,
@@ -138,8 +141,24 @@ impl Startup {
                     out.workspace_preview=true;
                 }
                 "--apex-open-active" => {
+                    if out.workspace_open_household || out.workspace_live_member.is_some() {
+                        return Err("Choose one Live import mode".into());
+                    }
                     out.workspace=true;
                     out.workspace_open_active=true;
+                }
+                "--apex-open-household" | "--apex-open-member" => {
+                    if out.workspace_open_active || out.workspace_open_household || out.workspace_live_member.is_some() {
+                        return Err("Choose one Live import mode".into());
+                    }
+                    out.workspace=true;
+                    if arg=="--apex-open-household" {
+                        out.workspace_open_household=true;
+                    } else {
+                        let id=args.next().ok_or("Provide a decimal household member ID")?;
+                        out.workspace_live_member=Some(id.parse::<u64>().ok().filter(|v|*v>0 && v.to_string()==id)
+                            .ok_or("Use the exact positive decimal household member ID")?);
+                    }
                 }
                 "--apex-record" => {
                     let path=absolute_path(args.next().ok_or("Provide an Apex history receipt path")?.into())?;
@@ -199,6 +218,16 @@ impl Startup {
                     out.workspace = true;
                     let path = args.next().ok_or("Provide a .save, Tray folder or project")?;
                     out.workspace_sources.push(absolute_path(path.into())?);
+                }
+                "--workspace-forms" => {
+                    if out.workspace_forms.is_some() {
+                        return Err("Choose one verified forms export.".into());
+                    }
+                    let path = args.next().ok_or("Provide the verified forms export path.")?;
+                    let sha = args.next().ok_or("Provide the trusted verified forms SHA-256.")?;
+                    external_cas_link::live::parse_hex::<32>(&sha).map_err(|error| error.to_string())?;
+                    out.workspace_forms = Some((absolute_path(path.into())?, sha.to_ascii_lowercase()));
+                    out.workspace = true;
                 }
                 "--workspace-live" => {
                     out.workspace = true;
@@ -418,6 +447,9 @@ impl Startup {
         }
         if out.diagnostic_timeout_ms.is_some() && !out.exit_on_ready {
             return Err("A diagnostic deadline requires --exit-on-ready".into());
+        }
+        if out.workspace_forms.is_some() && out.workspace_sources.is_empty() {
+            return Err("--workspace-forms requires --workspace-source for the matching native save.".into());
         }
         out.room_selection.validate()?;
         if !out.movie_overrides.is_empty() && out.source_ui_root.is_none(){
@@ -755,6 +787,7 @@ struct Studio {
     ready: bool,
     capture_requested: bool,
     capture_requested_at: Option<Instant>,
+    forms_ready_at: Option<Instant>,
     diagnostic_capture: Option<serde_json::Value>,
     report_written: bool,
     draft: Option<external_cas_tray::ProjectDraft>,
@@ -883,6 +916,7 @@ impl Studio {
             ready: false,
             capture_requested: false,
             capture_requested_at: None,
+            forms_ready_at: None,
             diagnostic_capture: None,
             report_written: false,
             draft: None,
@@ -3435,6 +3469,20 @@ impl Studio {
                     return;
                 }
             }
+            if failure.is_none() && self.startup.exit_on_ready && self.startup.capture.is_some()
+                && !self.capture_requested && workspace["verified_forms"].is_object()
+            {
+                // The modal exists during its first transparent layout pass.
+                // Ask for a new frame once its native egui transition has finished.
+                // No interactive repaint loop or change to animation timing.
+                let since = self.forms_ready_at.get_or_insert_with(Instant::now);
+                let fade = Duration::from_secs_f32(ctx.global_style().animation_time.clamp(0., 1.));
+                let wait = (fade + Duration::from_millis(35)).saturating_sub(since.elapsed());
+                if !wait.is_zero() {
+                    ctx.request_repaint_after(wait);
+                    return;
+                }
+            }
             if failure.is_none() && self.startup.capture.is_some() && !self.capture_requested {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
                 self.capture_requested = true;
@@ -3718,11 +3766,16 @@ impl eframe::App for Studio {
             } else { self.pose_globals.as_slice() };
             source_ui.update_scene(scene_identity, self.rig.as_ref(), globals);
             source_ui.update_sources(self.character.source_ui_scope());
-            source_ui.update_editor(self.draft.as_ref(),self.slot,self.working_project||self.character.loading,self.character.receipt.as_ref());
+            source_ui.update_editor(self.draft.as_ref(),self.workspace.room_save_roster(),self.slot,self.working_project||self.character.loading,self.character.receipt.as_ref());
             source_ui.surface(ui, &mut self.viewport);
             let actions=source_ui.take_actions();
             for request in actions {
                 if self.working_project || !self.source_ui.as_ref().is_some_and(|s|s.accepts(&request)) {
+                    if matches!(request.action, external_cas_source_ui::actor::EditorAction::SelectHouseholdMember { .. })
+                        && let Some(source) = &self.source_ui
+                    {
+                        source.release_household_switch(request.request_id);
+                    }
                     self.errors.push(format!("Original UI action {} is stale or unavailable; native draft preserved",request.request_id));
                     continue;
                 }
@@ -3737,6 +3790,40 @@ impl eframe::App for Studio {
                     },
                     external_cas_source_ui::actor::EditorAction::Undo=>self.start_draft_change(library::DraftChange::Undo),
                     external_cas_source_ui::actor::EditorAction::Redo=>self.start_draft_change(library::DraftChange::Redo),
+                    external_cas_source_ui::actor::EditorAction::SelectHouseholdMember { sim_id } => {
+                        let switched = (|| -> Result<(), String> {
+                            if self.session.loading || self.session.restore_pending || self.character.loading {
+                                return Err("Finish opening the active Sim before switching.".into());
+                            }
+                            if self.pending_character_color.is_some()
+                                || self.character.requested.as_ref().is_some_and(|view| view.preview_color.is_some())
+                            {
+                                return Err("Finish the current color preview before switching Sims.".into());
+                            }
+                            let draft = self.draft.as_ref().ok_or("The active household draft is unavailable.")?;
+                            let roster = self.workspace.room_save_roster().unwrap_or(draft);
+                            let slot = household_ui::working_member_slot(roster, sim_id)?;
+                            if self.workspace.in_room.is_some() {
+                                hub::choose_household_member_by_id(self, sim_id)?;
+                            } else {
+                                self.slot = Some(slot);
+                                self.selected = None;
+                                self.selected_library = None;
+                                self.tab = Tab::Project;
+                                self.show_sim();
+                            }
+                            Ok(())
+                        })();
+                        if let Err(reason) = switched {
+                            if let Some(source) = &self.source_ui {
+                                source.release_household_switch(request.request_id);
+                            }
+                            self.status = reason;
+                        } else {
+                            self.refresh_character(ui.ctx());
+                            ui.ctx().request_repaint();
+                        }
+                    },
                     _=>self.errors.push(format!("Original UI action {} has no qualified native implementation",request.original.name)),
                 }
             }

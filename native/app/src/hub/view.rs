@@ -376,7 +376,24 @@ pub(super) fn draw(h:&mut Workspace,studio:&mut Studio,root_ui:&mut Ui){
                         if ui.selectable_label(h.show_monitor,"Game preview").clicked(){
                             h.show_monitor=true;
                         }
+                        if h.show_monitor {
+                            let busy=h.open_current || h.owner.busy();
+                            let can_open=!busy && h.owner.pending.is_none() && h.owner.unresolved.is_none();
+                            if button(ui,if busy {"Reading Sim…"}else{"Open active Sim"},can_open,true) {
+                                h.open_current=true;
+                                h.owner.submit(ui.ctx(),super::live_owner::Job::Read);
+                            }
+                            if button(ui,"Open household",can_open,false) {
+                                h.open_current=true;
+                                h.open_household=true;
+                                h.live_member=None;
+                                h.owner.submit(ui.ctx(),super::live_owner::Job::Read);
+                            }
+                        }
                     });
+                    if h.show_monitor && h.owner.error {
+                        text(main,&h.owner.status,13.,ROSE);
+                    }
                     main.separator();
                 }
                 if h.show_monitor {h.monitor.draw(main)}

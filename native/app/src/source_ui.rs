@@ -49,6 +49,9 @@ use std::{
 #[derive(Clone, PartialEq, Eq)]
 struct EditorKey {
     files: Vec<String>,
+    save_source: Option<external_cas_tray::saves::SaveDraftSource>,
+    save_roster_source: Option<external_cas_tray::saves::SaveDraftSource>,
+    native_slot_owner: Option<(u64, String)>,
     revision: Option<u64>,
     slot: Option<usize>,
     busy: bool,
@@ -577,11 +580,29 @@ impl State {
         self.portrait=Some(Arc::new(portrait));
         self.bind_portrait();
     }
-    fn plan_portrait(&mut self, draft:Option<&external_cas_tray::ProjectDraft>) {
+    fn plan_portrait(&mut self, draft:Option<&external_cas_tray::ProjectDraft>, save_roster:Option<&external_cas_tray::ProjectDraft>) {
         let revision=self.editor_snapshot.revision;
         if self.portrait_attempt==Some(revision) || self.portrait_in_flight.is_some()
-            || !self.editor_snapshot.ready || !self.source_ready || self.selector_ready_revision.is_none()
-            || self.portrait.is_none() || self.images.portraits.current()!=Some(revision) {return}
+            || !self.editor_snapshot.ready || !self.source_ready || self.selector_ready_revision.is_none() {return}
+        if self.editor_snapshot.action_services.contains("CasSelectSim") {
+            let Some(draft) = draft else { return };
+            let (Some(scene), Some(sim)) = (&self.scene, &self.editor_snapshot.sim) else { return };
+            let Some(HostValue::Object(appearance)) = self.editor_snapshot.service_replies.get(crate::original_appearance::SNAPSHOT_KEY)
+                else { return };
+            if scene.identity.sim_id != sim.sim_id || scene.identity.revision != draft.revision()
+                || scene.identity.form.is_some() || scene.identity.preview_color.is_some()
+                || appearance.get("simRevision") != Some(&HostValue::String(scene.identity.native_sha256.clone()))
+            {
+                return;
+            }
+            self.portrait_attempt = Some(revision);
+            match crate::household_ui::working_household_refresh(&self.editor_snapshot, draft, save_roster) {
+                Ok(request) => self.portrait_pending = Some(request),
+                Err(reason) => self.portrait_result = Some(Err(reason)),
+            }
+            return;
+        }
+        if self.portrait.is_none() || self.images.portraits.current()!=Some(revision) {return}
         let Some(draft)=draft.filter(|draft|draft.live_source().is_some() || draft.snapshot_source().is_some()) else{return};
         let Some(portrait)=self.portrait.as_ref() else{return};
         if portrait.identity.revision!=draft.revision(){return}
@@ -611,6 +632,7 @@ impl State {
     pub fn update_editor(
         &mut self,
         draft: Option<&external_cas_tray::ProjectDraft>,
+        save_roster: Option<&external_cas_tray::ProjectDraft>,
         slot: Option<usize>,
         busy: bool,
         character: Option<&crate::character_view::Receipt>,
@@ -619,6 +641,10 @@ impl State {
             files: draft
                 .map(|d| d.documents().iter().map(|f| f.sha256.clone()).collect())
                 .unwrap_or_default(),
+            save_source: draft.and_then(|draft| draft.save_source()).cloned(),
+            save_roster_source: save_roster.and_then(|draft| draft.save_source()).cloned(),
+            native_slot_owner: draft.and_then(|draft| slot.and_then(|slot| draft.slot_at(slot)))
+                .map(|slot| (slot.sim_id, slot.native_sim_sha256.clone())),
             revision: draft.map(|d| d.revision()),
             slot,
             busy,
@@ -626,7 +652,7 @@ impl State {
             scene_id: self.scene.as_ref().map(|scene|scene.id),
         };
         if self.editor_key.as_ref() == Some(&key) {
-            self.plan_portrait(draft);
+            self.plan_portrait(draft, save_roster);
             return;
         }
         self.portrait_pending=None;
@@ -658,20 +684,20 @@ impl State {
                 // A standalone capture can supply UI metadata without
                 // impersonating the game's active household or its history.
                 let standalone = draft.standalone_metadata().map_err(|e|e.to_string())?;
-                let metadata = match (household, standalone.as_ref(), index) {
-                    (Some(h), None, i) => h.sims.get(i).ok_or("Selected native Sim metadata is absent")?,
-                    (None, Some(sim), 0) => sim,
+                let native = draft.appearance().map_err(|e| e.to_string())?.into_iter()
+                    .find(|member| member.sim_index == index).ok_or("Selected native appearance is absent")?;
+                let saved = draft.save_source().map(|_| crate::household_ui::saved_member_metadata(draft, &native)).transpose()?;
+                let metadata = match (household, standalone.as_ref(), saved.as_ref(), index) {
+                    (Some(h), None, None, i) => h.sims.get(i).ok_or("Selected native Sim metadata is absent")?,
+                    (None, Some(sim), None, 0) | (None, None, Some(sim), _) => sim,
                     _ => return Err("Selected draft has no unique verified native Sim".into()),
                 };
                 let sim_id = metadata
                     .sim_id
                     .ok_or("Selected native Sim identity is absent")?;
-                let native = draft
-                    .appearance()
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .find(|s| s.sim_id == sim_id)
-                    .ok_or("Draft Sim identity and appearance disagree")?;
+                if native.sim_id != sim_id {
+                    return Err("Draft Sim identity and appearance disagree".into());
+                }
                 let mut observed_fields = BTreeMap::new();
                 if let Some(id) = metadata.household_id {
                     observed_fields.insert("householdId".into(), HostValue::String(id.to_string()));
@@ -845,6 +871,16 @@ impl State {
                 if snapshot.ready {
                     let family=crate::household_ui::original_household_replies(&snapshot,draft,&native)?;
                     snapshot.service_replies.extend(family);
+                    if let Some(roster) = save_roster
+                        && let Ok((_, count)) = crate::household_ui::working_save_count(roster, draft, &native)
+                    {
+                        snapshot.service_replies.insert("CASGetNumSimsInFamily".into(), count);
+                    }
+                    if matches!(snapshot.service_replies.get("CASGetNumSimsInFamily"),
+                        Some(HostValue::Object(count)) if matches!(count.get("numSims"), Some(HostValue::Number(size)) if *size >= 2.0))
+                    {
+                        snapshot.action_services.insert("CasSelectSim".into());
+                    }
                     snapshot.action_services.extend(external_cas_source_ui::camera_areas::SERVICES.map(str::to_owned));
                 }
                 if !busy && draft.can_undo() {
@@ -1212,6 +1248,11 @@ impl State {
                 .editor_snapshot
                 .action_services
                 .contains(&request.original.name)
+    }
+    pub fn release_household_switch(&self, request_id: u64) {
+        if let Some(actor) = &self.actor {
+            actor.release_household_switch(request_id);
+        }
     }
     fn send_pending_update(&mut self) {
         if !self.source_ready || self.in_flight {

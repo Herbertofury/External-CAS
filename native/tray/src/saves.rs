@@ -395,6 +395,18 @@ impl SaveDocument {
         &self.payload
     }
 
+    /// SaveGameData field 1 is a uint32 save GUID. The native DBPF identity
+    /// also binds the same GUID as the group-zero SaveGameData instance.
+    pub fn native_guid(&self) -> Result<SaveId> {
+        let guid = number(&fields(&self.payload)?, 1, 0)?
+            .filter(|&value| value > 0 && value <= u32::MAX as u64)
+            .ok_or_else(|| invalid("Native SaveGameData GUID is absent or invalid"))?;
+        if self.resource.key.group_id != 0 || self.resource.key.instance_id != guid {
+            return Err(invalid("Native save payload GUID and DBPF identity disagree"));
+        }
+        Ok(SaveId(guid))
+    }
+
     pub fn native_sim(&self, id: SaveId) -> Result<&[u8]> {
         let location = self.sim_location(id)?;
         Ok(&self.payload[location.value_range.clone()])

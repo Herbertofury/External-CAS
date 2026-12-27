@@ -8,6 +8,53 @@ pub struct Texture {
     pub warnings: Vec<String>,
 }
 
+/// Encoded RGBA mip levels in largest-to-smallest order.
+#[derive(Clone, Debug)]
+pub struct Dst5MipChain {
+    pub size: [u32; 2],
+    pub levels: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Dst5MipChain {
+    pub fn rgba_extent(size: [u32; 2], levels: u32) -> Option<u64> {
+        let [width, height] = size;
+        if width == 0 || height == 0 || levels == 0
+            || levels > u32::BITS - width.max(height).leading_zeros()
+        {
+            return None;
+        }
+        (0..levels).try_fold(0u64, |total, mip| {
+            let pixels = u64::from((width >> mip).max(1)) * u64::from((height >> mip).max(1));
+            total.checked_add(pixels.checked_mul(4)?)
+        })
+    }
+}
+
+/// Reuse the qualified BC3 decoder at each restored DST5 level. Blue/alpha
+/// and other encoded sample channels keep their source interpretation.
+pub fn decode_dst5_mip_chain(raw: &[u8], max_decoded_bytes: u64) -> Result<Dst5MipChain, String> {
+    if raw.get(84..88) != Some(b"DST5") {
+        return Err("Mip-chain decoder requires the observed DST5 encoding".into());
+    }
+    let size = [u32le(raw, 16)? as u32, u32le(raw, 12)? as u32];
+    let levels = u32le(raw, 28)?.max(1) as u32;
+    let bytes = Dst5MipChain::rgba_extent(size, levels).ok_or("Invalid DST5 decoded mip extent")?;
+    if bytes > max_decoded_bytes || bytes > LIMIT as u64 {
+        return Err("DST5 decoded mip chain exceeds budget".into());
+    }
+    let restored = unshuffle_dst(raw)?.ok_or("DST5 mip restoration absent")?;
+    let mut rgba = Vec::with_capacity(bytes as usize);
+    let mut offset = 128;
+    for mip in 0..levels {
+        let [w, h] = size.map(|n| (n >> mip).max(1) as usize);
+        let end = offset + w.div_ceil(4) * h.div_ceil(4) * 16;
+        rgba.extend(decode_bc3(w, h, &restored[offset..end])?);
+        offset = end;
+    }
+    Ok(Dst5MipChain { size, levels, rgba })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RlesAuxiliaryRun {
     pub first_block: u32,
@@ -452,6 +499,17 @@ mod tests {
                 &restored[84..88],
                 if block == 8 { b"DXT1" } else { b"DXT5" }
             );
+            if block == 16 {
+                let chain = decode_dst5_mip_chain(&shuffled, 168).unwrap();
+                assert_eq!((chain.size, chain.levels), ([8, 4], 3));
+                let expected: Vec<_> = [
+                    decode_bc3(8, 4, &blocks[..32]).unwrap(),
+                    decode_bc3(4, 2, &blocks[32..48]).unwrap(),
+                    decode_bc3(2, 1, &blocks[48..64]).unwrap(),
+                ].concat();
+                assert_eq!(chain.rgba, expected);
+                assert!(decode_dst5_mip_chain(&shuffled, 167).is_err());
+            }
             for n in 0..shuffled.len() {
                 assert!(unshuffle_dst(&shuffled[..n]).is_err());
             }

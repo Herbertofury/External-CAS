@@ -21,6 +21,8 @@ use std::{
 /// Finite native stack reserve for the interpreter worker. AS3 bytecode and
 /// preload operation/time limits remain independent and unchanged.
 const SOURCE_UI_WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
+/// Internal selected-document identity, never an original game service.
+pub const STANDALONE_DOCUMENT_KEY: &str = "ExternalCAS.StandaloneDocument";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObservedSimInfo {
@@ -99,6 +101,14 @@ impl EditorSnapshot {
         Ok(self.service_replies.get(name).cloned())
     }
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(marker) = self.service_replies.get(STANDALONE_DOCUMENT_KEY)
+            && (self.sim.as_ref().is_none_or(|sim| sim.sim_id == 0
+                || marker != &HostValue::String(sim.sim_id.to_string()))
+                || ["GetFamilyInfo", "CASGetNumSimsInFamily", "CASGetMaxSimsInFamily"].iter()
+                    .any(|service| self.service_replies.contains_key(*service)))
+        {
+            return Err("Standalone document ownership conflicts with the observed Sim or household data".into());
+        }
         if self.sim.is_some() && self.service_replies.contains_key("CASGetSimInfo") {
             return Err("Observed Sim packet and explicit CASGetSimInfo reply conflict".into());
         }
@@ -354,6 +364,7 @@ pub enum EditorAction {
     },
     Undo,
     Redo,
+    SelectHouseholdMember { sim_id: u64 },
     /// App explicitly advertises this original service; raw arguments retained.
     Service,
 }
@@ -559,6 +570,7 @@ pub struct Actor {
     commands: mpsc::SyncSender<Command>,
     events: mpsc::Receiver<ActorEvent>,
     snapshot: Arc<RwLock<Arc<EditorSnapshot>>>,
+    selector_session: Arc<selector_session::SelectorSession>,
     cancelled: Arc<AtomicBool>,
 }
 impl Drop for Actor {
@@ -579,6 +591,9 @@ impl Actor {
     pub fn try_send(&self, command: Command) -> Result<(), mpsc::TrySendError<Command>> {
         self.commands.try_send(command)
     }
+    pub fn release_household_switch(&self, request_id: u64) {
+        self.selector_session.release_switch(request_id);
+    }
     pub fn try_recv(&self) -> Result<ActorEvent, mpsc::TryRecvError> {
         self.events.try_recv()
     }
@@ -595,6 +610,8 @@ impl Actor {
         let (send, events) = mpsc::channel();
         let shared = snapshot.clone();
         let cancel = cancelled.clone();
+        let selector_session = Arc::new(selector_session::SelectorSession::default());
+        let worker_selector_session = selector_session.clone();
         let active = Arc::new(RwLock::new(
             snapshot
                 .read()
@@ -801,7 +818,7 @@ impl Actor {
                 let bindings=Arc::new(Mutex::new(display_bindings::BindingRegistry::default()));
                 let manager=(config.root=="UIContainer").then(||Arc::new(Mutex::new(bootstrap::ManagerProgress::default())));
                 let text_input_focus = Arc::new(crate::text_input_focus::TextInputFocus::for_movies(&selector_movies));
-                let selector_session = Arc::new(selector_session::SelectorSession::default());
+                let selector_session = worker_selector_session;
                 let host = SnapshotHost {
                     manager:manager.clone(),
                     snapshot: active.clone(),
@@ -1040,7 +1057,7 @@ impl Actor {
                                     Err("Original selector refresh lost its active editor revision".into())
                                 } else {
                                     crate::skewer_event::deliver(refresh, &published, &selector_movies, |name, payload| {
-                                        selector_session.begin(scope, &published)?;
+                                        selector_session.begin(scope, &published, &payload)?;
                                         let result = runtime.send_message(name, payload);
                                         selector_session.finish(matches!(result, Ok(HostValue::Bool(true))))?;
                                         result
@@ -1094,6 +1111,7 @@ impl Actor {
             commands,
             events,
             snapshot,
+            selector_session,
             cancelled,
         })
     }
@@ -1122,11 +1140,28 @@ struct SnapshotHost {
 }
 impl UiHost for SnapshotHost {
     fn call(&self, r: &HostRequest) -> HostReply {
-        if matches!(r.name.as_str(), "CasSelectSim" | "CasSelectOccultForm" | "CASCanDeleteNonBabySim" | "HideEquippedTraits")
+        if r.name == STANDALONE_DOCUMENT_KEY {
+            return HostReply::Unavailable("Working-document ownership is internal editor state".into());
+        }
+        if matches!(r.name.as_str(), "CasSelectSim" | "CasSelectOccultForm" | "CASCanDeleteNonBabySim" | "HideEquippedTraits" | "GetFamilyInfo")
             && let Ok(snapshot) = self.snapshot.read()
-            && let Some(reply) = self.selector_session.reply(&snapshot, r)
         {
-            return reply;
+            if let Some(sim_id) = self.selector_session.queue_switch(&snapshot, r) {
+                if self.actions.send(ActorEvent::Action(ActionRequest {
+                    snapshot_revision: snapshot.revision,
+                    request_id: r.request_id,
+                    action: EditorAction::SelectHouseholdMember { sim_id },
+                    original: r.clone(),
+                })).is_err() {
+                    self.selector_session.release_switch(r.request_id);
+                    return HostReply::Unavailable("Local household selection receiver closed".into());
+                }
+                (self.wake)();
+                return HostReply::Value(HostValue::Bool(false));
+            }
+            if let Some(reply) = self.selector_session.reply(&snapshot, r) {
+                return reply;
+            }
         }
         if let Some(reply) = self.text_input_focus.reply(r) {
             return reply;
@@ -1142,7 +1177,8 @@ impl UiHost for SnapshotHost {
         if let Some(query)=self.appearance_query
             && matches!(r.name.as_str(), "CASReady" | "CASPhysiqueValues" | "CasCheckForBodyType" |
                 "CasGetPartTattooPaintLayerPresent" | "CasHasPartOrTattooPaintLayer" |
-                "CasGetHairMatchingFlags" | "CasGetSimHeadHairColor" | "ExternalCAS.OriginalAppearanceState")
+                "CasGetHairMatchingFlags" | "CasGetSimHeadHairColor" | "CasGetCurrSimOutfitSlot" |
+                "CasGetPlannedOutfits" | "CasSelectPlannedOutfit" | "ExternalCAS.OriginalAppearanceState")
         {
             let Ok(snapshot)=self.snapshot.read() else {
                 return HostReply::Unavailable("Native appearance snapshot is unavailable".into());
@@ -1386,7 +1422,9 @@ impl UiHost for SnapshotHost {
                     }
                 }
                 if r.name=="CASGetNumSimsInFamily" {
-                    if !matches!(r.payload(),None|Some(HostValue::Null|HostValue::Undefined)) ||
+                    if !matches!(r.args.as_slice(),
+                        [HostValue::String(name), HostValue::Null | HostValue::Undefined, HostValue::Bool(false)]
+                            if name == "CASGetNumSimsInFamily") ||
                         !matches!(&value,HostValue::Object(fields) if fields.len()==1 &&
                         matches!(fields.get("numSims"),Some(HostValue::Number(n)) if n.is_finite()&&*n>=1.&&n.fract()==0.)) {
                         return Err("Verified CAS family count is unavailable for this selector".into());
@@ -1578,6 +1616,7 @@ mod tests {
             commands,
             events,
             snapshot: Arc::new(RwLock::new(initial.clone())),
+            selector_session: Arc::default(),
             cancelled: Arc::new(AtomicBool::new(false)),
         };
         let active = actor.snapshot.read().unwrap().clone();
@@ -1649,6 +1688,20 @@ mod tests {
                 HostValue::Bool(asynchronous),
             ],
         }
+    }
+
+    #[test]
+    fn original_family_count_requires_the_observed_synchronous_no_selector_call() {
+        let mut selected = snapshot();
+        let count = HostValue::Object([("numSims".into(), HostValue::Number(2.0))].into());
+        selected.service_replies.insert("CASGetNumSimsInFamily".into(), count.clone());
+        let (host, _) = host(selected);
+        let synchronous = request("CASGetNumSimsInFamily", HostValue::Null, false);
+        assert!(matches!(host.call(&synchronous), HostReply::Value(value) if value == count));
+        let async_call = request("CASGetNumSimsInFamily", HostValue::Null, true);
+        assert!(matches!(host.call(&async_call), HostReply::Unavailable(_)));
+        let with_selector = request("CASGetNumSimsInFamily", HostValue::String("12".into()), false);
+        assert!(matches!(host.call(&with_selector), HostReply::Unavailable(_)));
     }
 
     #[test]

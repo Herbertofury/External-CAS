@@ -949,6 +949,12 @@ mod tests {
         let parts = [GpuPart {
             color_buffer: constants,
             color_shift: [0., 0., 0., 1.],
+            ambient_uv: device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 32,
+                usage: wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: false,
+            }),
             vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
                 contents: bytemuck::cast_slice(&vertices),

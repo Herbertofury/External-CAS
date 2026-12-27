@@ -229,6 +229,37 @@ pub(super) fn draw(h: &mut Workspace, studio: &Studio, ui: &mut Ui) {
         14.,
         if connection.error { ROSE } else { SOFT },
     );
+    if let Some(now) = &connection.current
+        && connection.pending.is_none() && connection.unresolved.is_none()
+    {
+        if now.members.is_empty() {
+            text(ui, "Refresh to verify the household list.", 13., SOFT);
+        } else {
+            let count = now.members.iter().filter(|row| row.instanced).count();
+            ui.horizontal_wrapped(|ui| {
+                text(ui, "Household", 14., INK);
+                ui.add_enabled_ui(!connection.busy(), |ui| {
+                    ui.menu_button("Choose Sim…", |ui| {
+                        for member in &now.members {
+                            let label = if !member.instanced { format!("{} · Away", member.name) }
+                                else if member.id == now.sim.id { format!("{} · Active", member.name) }
+                                else { member.name.clone() };
+                            if ui.add_enabled(member.instanced, egui::Button::new(label))
+                                .on_hover_text(format!("Open a separate draft · {}", member.id)).clicked()
+                            {
+                                job = Some(Job::Household(now.clone(), Some(member.id)));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if button(ui, &format!("Open all available ({count})"), !connection.busy() && count>0, false) {
+                    job = Some(Job::Household(now.clone(), None));
+                }
+                text(ui, "Opening a draft leaves the game selection unchanged.", 13., SOFT);
+            });
+        }
+    }
     if let Some((pending, undo)) = connection.unresolved.as_ref() {
         let plan = &pending.review.plan;
         ui.columns(2, |cols| {

@@ -1,4 +1,8 @@
-struct Camera { view_projection: mat4x4<f32> }
+struct Camera {
+    view_projection: mat4x4<f32>,
+    // xyz is the source camera eye. w qualifies the actor lighting path.
+    eye: vec4<f32>,
+}
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<storage, read> palette: array<mat4x4<f32>>;
 struct AppearanceTransform { matrix:mat4x4<f32> }
@@ -15,6 +19,8 @@ struct ColorModifiers {
 @group(1) @binding(2) var<uniform> modifiers:ColorModifiers;
 @group(1) @binding(3) var encoded_normal: texture_2d<f32>;
 @group(1) @binding(4) var normal_sampler: sampler;
+@group(1) @binding(5) var ambient_map: texture_2d<f32>;
+@group(1) @binding(6) var ambient_sampler: sampler;
 fn srgb_from_linear(c:vec3<f32>)->vec3<f32>{return select(1.055*pow(max(c,vec3<f32>(0.0)),vec3<f32>(1.0/2.4))-0.055,c*12.92,c<=vec3<f32>(0.0031308));}
 fn linear_from_srgb(c:vec3<f32>)->vec3<f32>{return select(pow((c+0.055)/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));}
 fn shifted_color(encoded:vec3<f32>,shift:vec3<f32>)->vec3<f32>{
@@ -39,17 +45,21 @@ struct VertexInput {
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
     @location(5) tangent: vec3<f32>,
+    @location(6) uv1: vec2<f32>,
 }
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) tangent: vec3<f32>,
+    @location(3) uv1: vec2<f32>,
+    @location(4) world_position: vec3<f32>,
 }
 @vertex fn vs_main(input: VertexInput) -> VertexOutput {
     let weights = input.weights / dot(input.weights,vec4<f32>(1.0));
     let skin = palette[input.joints.x]*weights.x + palette[input.joints.y]*weights.y + palette[input.joints.z]*weights.z + palette[input.joints.w]*weights.w;
     var output: VertexOutput;
+    let world = appearance.matrix * skin * vec4<f32>(input.position, 1.0);
     output.clip = camera.view_projection * appearance.matrix * skin * vec4<f32>(input.position,1.0);
     let a = skin[0].xyz;
     let b = skin[1].xyz;
@@ -60,9 +70,34 @@ struct VertexOutput {
     output.normal=(appearance.matrix*vec4<f32>(output.normal,0.0)).xyz;
     output.tangent = (appearance.matrix * skin * vec4<f32>(input.tangent, 0.0)).xyz;
     output.uv = input.uv;
+    // Source SimSkin short-normalized TEXCOORD1 decode. Host occurrence-1
+    // packing first folds authored negative U; clamping belongs to sampling.
+    output.uv1 = (input.uv1 * 32767.0 + 32768.0) * (1.0 / 65535.0);
+    output.world_position = world.xyz;
     return output;
 }
+
+// Source SimSkinCAS PS3038/3049/3051 ambient/rim transfer. Uses sampled
+// encoded weights and the existing preview albedo and light directions.
+fn cas_ambient_lighting(normal: vec3<f32>, view: vec3<f32>, ambient_texel: vec4<f32>) -> vec3<f32> {
+    let side = clamp(normal.x + 0.5, 0.0, 1.0);
+    let falloff = mix(lighting.rim_color[1].w, lighting.rim_color[0].w, side);
+    let rim_color = mix(lighting.rim_color[1].rgb, lighting.rim_color[0].rgb, side);
+    let rim = pow(1.0 - clamp(dot(normal, view), 0.0, 1.0), falloff);
+    let ambient = mix(lighting.ambient.x, lighting.ambient.y, ambient_texel.a);
+    let first = clamp(dot(normal, lighting.key_direction[0].xyz), 0.0, 1.0);
+    let second = clamp(dot(normal, lighting.key_direction[1].xyz), 0.0, 1.0);
+    return vec3<f32>(ambient) + rim_color * rim * ambient_texel.g
+        + lighting.key_color[0].rgb * first + lighting.key_color[1].rgb * second;
+}
+
 @fragment fn fs_main(input: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let use_source_ambient = lighting.ambient.z > 0.0
+        && modifiers.normal_scale_enabled.z > 0.0 && camera.eye.w > 0.0;
+    var ambient_texel = vec4<f32>(0.0);
+    if use_source_ambient {
+        ambient_texel = textureSample(ambient_map, ambient_sampler, input.uv1);
+    }
     var color = textureSample(diffuse, material_sampler, input.uv);
     // Opaque/cutout preview with optional source-authored normal detail.
     // Translucency, Sims shader families and layer compositing require qualification.
@@ -90,7 +125,10 @@ struct VertexOutput {
     let fill = max(dot(normal,normalize(vec3<f32>(0.9,0.5,0.2))),0.0);
     let rim = max(dot(normal,normalize(vec3<f32>(0.1,0.8,-0.9))),0.0);
     var light = vec3<f32>(0.28) + vec3<f32>(0.72,0.68,0.61)*key + vec3<f32>(0.24,0.29,0.34)*fill + vec3<f32>(0.18,0.21,0.22)*rim;
-    if lighting.ambient.z>0.0 {
+    let view = camera.eye.xyz - input.world_position;
+    if use_source_ambient && dot(view, view) > 0.00000001 {
+        light = cas_ambient_lighting(normal, normalize(view), ambient_texel);
+    } else if lighting.ambient.z>0.0 {
         light=vec3<f32>(mix(lighting.ambient.x,lighting.ambient.y,normal.y*0.5+0.5));
         for(var i=0u;i<2u;i+=1u){light+=lighting.key_color[i].rgb*max(dot(normal,lighting.key_direction[i].xyz),0.0);}
         // Exact source colors/strengths; rim direction and transfer function

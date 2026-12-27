@@ -70,7 +70,7 @@ impl Monitor {
         self.showing =
             show && (hidden_test || ctx.input(|input| input.viewport().minimized != Some(true)));
         if !self.showing {
-            self.stop();
+            self.suspend();
             return;
         }
         if !self.first_view_started && !self.active && self.issue.is_none() {
@@ -134,6 +134,15 @@ impl Monitor {
                 self.fail("The verified game did not deliver viewport frames in time.");
             }
         }
+    }
+
+    fn suspend(&mut self) {
+        // A hidden tab gives up its lease and authenticates again when shown.
+        // Preserve a deliberate Stop and never retry a failed source.
+        if self.active && self.issue.is_none() {
+            self.first_view_started = false;
+        }
+        self.stop();
     }
 
     pub(super) fn stop(&mut self) {
@@ -354,6 +363,27 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspend_and_manual_stop_are_distinct() {
+        let mut monitor = Monitor {
+            active: true, showing: true, first_view_started: true,
+            ..Monitor::default()
+        };
+        monitor.suspend();
+        monitor.suspend();
+        assert!(!monitor.active && !monitor.first_view_started);
+        monitor.first_view_started = true;
+        monitor.active = true;
+        monitor.stop();
+        monitor.suspend();
+        assert!(!monitor.active && monitor.first_view_started);
+        monitor.active = true;
+        monitor.fail("lost binding");
+        monitor.suspend();
+        assert!(monitor.first_view_started);
+        assert_eq!(monitor.issue.as_deref(), Some("lost binding"));
+    }
 
     #[test]
     fn continuation_is_limited_to_visible_authenticated_leases() {

@@ -1252,6 +1252,7 @@ pub fn prepare(
                 rgba: shared_rgba.clone(),
                 texture_size: [texture.width, texture.height],
                 normal_map: None,
+                ambient_map: None,
             });
             geometries.push(geometry);
         }

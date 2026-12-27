@@ -105,6 +105,55 @@ impl Default for RoomState {
         }
     }
 }
+/// The native CASNavigation arrows attach to b__ROOT__. Their symmetric
+/// offsets cancel at the midpoint, and their Y lock is independent of the
+/// actor's elevation. Archived Personality and Clothing captures therefore
+/// supply two horizontal observations of the same root at distinct camera
+/// pans. The pinned room's floor, sampled from the installed receiver mesh,
+/// is y=0 in its render basis. This solves a fixed placement for that room
+/// without altering the runtime camera or estimating from actor pixels.
+fn measured_adult_actor_root(
+    profile: external_cas_scene::cas_camera::SourceCasCameraProfile,
+) -> Result<[f32; 3], String> {
+    use external_cas_room::SourceUiCameraArea::{ClothingCatalog, Personality};
+    use external_cas_scene::cas_camera::{SourceCasCameraProjection, source_cas_camera_frame};
+
+    // native-camera-pan-qualification-20261226.json
+    // SHA-256 1915b6f611374aadd2b692e643cc558f7e7e24c90a21b1d68171ba803adce696
+    let [width, height] = [2560., 1385.];
+    let [personality_midpoint, clothing_midpoint] = [1405.93, 1149.60];
+    let personality_pixels = f64::from(Personality.registration().1) * 0.5;
+    let clothing_pixels = f64::from(ClothingCatalog.registration().1) * 0.5;
+    let frame = source_cas_camera_frame(profile, SourceCasCameraProjection {
+        aspect_ratio: (width / height) as f32,
+        near_clip: 1.,
+        far_clip: 2.,
+    })?;
+    let focus_distance = f64::from(profile.distance);
+    let depth = (personality_pixels - clothing_pixels) * focus_distance
+        / (personality_midpoint - clothing_midpoint);
+    let neutral_x = personality_midpoint - personality_pixels * focus_distance / depth;
+    let view_x = (neutral_x / width - 0.5) * f64::from(frame.horizontal_span) * depth;
+    let right = frame.right.map(f64::from);
+    let backward = frame.backward.map(f64::from);
+    let dot_eye = |axis: [f64; 3]| {
+        axis.into_iter().zip(frame.eye).map(|(a, b)| a * f64::from(b)).sum::<f64>()
+    };
+    let right_projection = dot_eye(right) + view_x;
+    let backward_projection = dot_eye(backward) - depth;
+    let determinant = right[0] * backward[2] - right[2] * backward[0];
+    if !determinant.is_finite() || determinant.abs() < 1e-8 {
+        return Err("Measured CAS actor root requires a nondegenerate floor projection".into());
+    }
+    let x = (right_projection * backward[2] - right[2] * backward_projection) / determinant;
+    let z = (right[0] * backward_projection - right_projection * backward[0]) / determinant;
+    let root = [x as f32, 0., z as f32];
+    if root.iter().any(|component| !component.is_finite()) {
+        return Err("Measured CAS actor root is nonfinite".into());
+    }
+    Ok(root)
+}
+
 impl RoomState {
     /// Selects a unique source context and keeps the original default region,
     /// provider pins, and shared room render basis available to diagnostics.
@@ -142,8 +191,35 @@ impl RoomState {
         age: Option<u32>,
         species: Option<u32>,
     ) -> Result<crate::viewport::Camera, String> {
+        let diagnostic_actor_root = std::env::var_os("EXTERNAL_CAS_DIAGNOSTIC_ACTOR_ROOT")
+            .is_some_and(|value| value == "1");
+        self.source_camera_with_diagnostic_actor_root(age, species, diagnostic_actor_root)
+    }
+
+    pub(crate) fn source_camera_with_diagnostic_actor_root(
+        &self,
+        age: Option<u32>,
+        species: Option<u32>,
+        diagnostic_actor_root: bool,
+    ) -> Result<crate::viewport::Camera, String> {
         let selected = self.default_source_profile(age, species)?;
-        crate::viewport::Camera::from_source_profile(selected.profile)
+        let mut camera = crate::viewport::Camera::from_source_profile(selected.profile)?;
+        if diagnostic_actor_root
+            && age == Some(16)
+            && species == Some(1)
+            && selected.xml_pin.payload_sha256 == "86a08d40d1f8bc648334c2691b31ee636e1cf17d1bddc19c1a66fa94456e0f55"
+            && selected.simdata_pin.payload_sha256 == "63df1d8281aef007c01a6909442fe8b58c2140e1aec39a24c68057d359dbca94"
+            && self.source.as_ref().is_some_and(|scene| {
+                scene.world.pin.payload_sha256 == "8d106e60823b287aff02261f6ae0a69ae34514f890f20be7d08899ab430137fd"
+                    && scene.meshes.iter().any(|mesh| {
+                        mesh.object_index == selected.origin.object_index
+                            && mesh.model_pin.payload_sha256 == "b0cd5225e28fa903a25eb80cd99656f6a8f816851f9b16e6b1d905619c0605b9"
+                    })
+            })
+        {
+            camera.source_actor_root = Some(measured_adult_actor_root(selected.profile)?);
+        }
+        Ok(camera)
     }
 
     fn source_camera_context(

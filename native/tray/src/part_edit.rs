@@ -439,7 +439,7 @@ fn read_lane(outfit: &[Field<'_>], lane: Lane) -> Result<(bool, Vec<Element>)> {
     Ok((wrapper.is_some(), elements))
 }
 
-fn project_rows(raw: &[u8]) -> Result<Vec<NativeOutfitPart>> {
+pub(crate) fn project_rows(raw: &[u8]) -> Result<Vec<NativeOutfitPart>> {
     let outfit = fields(raw)?;
     let (_, parts) = read_lane(&outfit, PARTS)?;
     let count = parts.len();
@@ -471,7 +471,7 @@ fn project_rows(raw: &[u8]) -> Result<Vec<NativeOutfitPart>> {
         .collect())
 }
 
-fn edit_row(raw: &[u8], operation: &OutfitPartEdit) -> Result<Vec<u8>> {
+pub(crate) fn edit_row(raw: &[u8], operation: &OutfitPartEdit) -> Result<Vec<u8>> {
     let rows = project_rows(raw)?;
     let (index, before, after) = match *operation {
         OutfitPartEdit::Insert { index, part } if index <= rows.len() => (index, None, Some(part)),

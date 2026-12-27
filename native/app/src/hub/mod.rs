@@ -14,6 +14,7 @@ pub(crate) mod portrait_cache;
 pub(crate) mod source_portrait;
 pub(super) mod portraits;
 mod edit;
+mod verified_forms;
 #[cfg(test)]
 mod qualification;
 use crate::{draft_archive::{Archive,Origin,StoredHead},Studio,Startup};
@@ -40,6 +41,7 @@ pub(super) struct Workspace {
     pub visible:bool,
     page:Page,
     pub in_room:Option<String>,
+    room_save_roster: Option<Arc<ProjectDraft>>,
     pub archive_root:Option<PathBuf>,
     archive:Option<Archive>,
     tabs:Vec<Document>,
@@ -68,7 +70,10 @@ pub(super) struct Workspace {
     monitor:monitor::Monitor,
     hidden_probe:bool,
     open_current:bool,
+    open_household:bool,
+    live_member:Option<u64>,
     receipt_input:Option<(PathBuf,String)>,
+    verified_forms:verified_forms::Inspector,
     issues:Vec<String>,
     status:String,
     tab_to_close:Option<String>,
@@ -89,13 +94,17 @@ impl Workspace{
             && !start.sim_view&&start.capture.is_none()&&start.tab.is_none());
         let mut this=Self{ visible:show, queued:start.workspace_sources.clone().into(),
             request_review:start.workspace_review, archive_root:start.data_paths.recovery_root.clone(),
-            requested_page:start.workspace_page.or_else(||start.workspace_live.as_ref().map(|_|Page::Live)),requested_member:start.workspace_member,
+            requested_page:start.workspace_page.or_else(||start.workspace_live.as_ref().map(|_|Page::Live)),
+            requested_member:start.workspace_member.filter(|_|start.workspace_forms.is_none()),
             request_all:start.workspace_open_all,
             request_room:start.workspace_room,
             receipt_input:start.workspace_record.clone(),
+            verified_forms:verified_forms::Inspector::requested(start.workspace_forms.clone(),start.workspace_member),
             hidden_probe:start.hidden&&start.exit_on_ready,
             show_monitor:start.workspace_preview,
-            open_current:start.workspace_open_active,
+            open_current:start.workspace_open_active || start.workspace_open_household || start.workspace_live_member.is_some(),
+            open_household:start.workspace_open_household || start.workspace_live_member.is_some(),
+            live_member:start.workspace_live_member,
             display_ready:!show, ..Self::default() };
         this.live.profile=start.workspace_live.clone();
         if let Some(binding)=start.workspace_owner.clone(){
@@ -154,7 +163,10 @@ impl Workspace{
             "live_drafts":self.tabs.iter().filter(|s|s.member.origin==Origin::Live).count(),
             "apex_live_error":self.owner.error,"apex_live_status":self.owner.status,
             "apex_live_inventory":self.owner.current.as_ref().map(|s|s.outfit.parts.len()),
-            "live_connected":self.live.selection.is_some(),"issues":self.issues,"ready":self.ready()})
+            "live_household_count":self.owner.current.as_ref().map(|s|s.members.len()),
+            "live_tab_ids":self.tabs.iter().filter(|d|d.member.origin==Origin::Live).map(|d|d.member.id.to_string()).collect::<Vec<_>>(),
+            "live_connected":self.live.selection.is_some(),"issues":self.issues,"ready":self.ready(),
+            "verified_forms":self.verified_forms.report()})
     }
     fn receive(&mut self,ctx:&egui::Context){
         self.live.drain();
@@ -232,21 +244,47 @@ impl Workspace{
                 }else{self.issues.push("Review needs two separate, readable sources.".into());}
             }
             if let Some(page)=self.requested_page.take(){self.page=page}
-            self.display_ready=true;
+            verified_forms::receive(self,ctx);
+            self.display_ready=!self.verified_forms.waiting();
         }else{self.display_ready=false;}
         let on_live=self.visible&&self.page==Page::Live;
         self.monitor.update(ctx,on_live&&self.show_monitor,self.hidden_probe);
-        self.owner.update(ctx,on_live&&self.live_mode&&!self.show_monitor);
+        // Opening a snapshot needs one fresh owner read even while the preview
+        // owns the visible pane. Streaming alone never polls Live inventory.
+        self.owner.update(ctx,self.open_current || (on_live&&self.live_mode&&!self.show_monitor));
         if self.open_current&&!self.owner.busy() && self.display_ready {
             self.open_current=false;
             if let Some(now)=self.owner.current.clone(){
-                self.owner.submit(ctx,live_owner::Job::Open(now));
+                let job=if std::mem::take(&mut self.open_household) {
+                    live_owner::Job::Household(now,self.live_member.take())
+                } else {live_owner::Job::Open(now)};
+                self.owner.submit(ctx,job);
             }else{
+                self.open_household=false;
+                self.live_member=None;
                 self.request_room=false;
                 self.issues.push("A current Live Sim is required to open a new draft.".into());
             }
         }
-        if let Some(card)=self.owner.imported.take(){self.open_snapshot(card)}
+        let mut imports=std::mem::take(&mut self.owner.opened_household);
+        if let Some(card)=self.owner.imported.take(){imports.push(card);}
+        if !imports.is_empty(){
+            let keep_preview=on_live && self.show_monitor && !self.request_room;
+            let previous_page=self.page;
+            let previous_tab=self.active;
+            let had_tab=previous_tab<self.tabs.len();
+            let total=imports.len();
+            for card in imports {self.open_snapshot(card);}
+            if keep_preview {
+                self.page=Page::Live;
+                self.status=if total==1 {"Live draft is in Open Sims. The preview stays connected.".into()}
+                    else {format!("{total} Live drafts are in Open Sims. The preview stays connected.")};
+            } else if !on_live && had_tab && !self.request_room {
+                // The user moved to a different tab while the read was in flight.
+                self.select(previous_tab);
+                self.page=previous_page;
+            }
+        }
         if self.reading.is_some()||self.io.is_some(){ctx.request_repaint_after(Duration::from_millis(120));}
     }
 
@@ -288,7 +326,8 @@ impl Workspace{
     fn open_card(&mut self,index:usize)->Result<(),String>{
         let member=self.cards.get(index).ok_or("Choose a Sim")?;
         if let Some(i)=self.tabs.iter().position(|d|d.member.path==member.path&&
-            d.member.id==member.id&&d.member.revision==member.revision){
+            d.member.id==member.id&&d.member.revision==member.revision&&d.member.origin==member.origin&&
+            (member.origin!=Origin::Live||d.member.family_id==member.family_id)){
             self.select(i);return Ok(())
         }
         let doc=Document::open(member.clone())?;
@@ -332,7 +371,10 @@ impl Workspace{
         let retired=doc.key.clone();
         self.drop_reviews_for(&retired);
         self.tabs.remove(index);
-        if self.in_room.as_ref().is_some_and(|key|!self.tabs.iter().any(|d|&d.key==key)){self.in_room=None;}
+        if self.in_room.as_ref().is_some_and(|key|!self.tabs.iter().any(|d|&d.key==key)){
+            self.in_room=None;
+            self.room_save_roster=None;
+        }
         let closing_active=index==self.active;
         self.source=self.source.filter(|i|*i!=index).map(|i|if i>index{i-1}else{i});
         if self.active>index{self.active-=1;}
@@ -582,6 +624,14 @@ impl Workspace{
         let slot=doc.slot().ok_or("No verified outfit is available for this form.")?;
         doc.ensure_original(self.archive.as_mut().ok_or("The recovery store is unavailable.")?)?;
         let d=doc.draft.as_ref().clone();
+        self.room_save_roster = match &doc.member.source {
+            Source::Save(save) => save.summary().sims.iter()
+                .find(|sim| sim.id.0 == doc.member.id)
+                .and_then(|sim| sim.household_id)
+                .and_then(|id| save.import_draft(external_cas_tray::saves::SaveSelection::Household(id)).ok())
+                .map(Arc::new),
+            _ => None,
+        };
         studio.project=doc.member.project().map(|p|p.as_ref().clone());
         studio.project_gen+=1;
         studio.native_colors=crate::library::draft_color_cache(&d);
@@ -609,6 +659,10 @@ impl Workspace{
         let doc=self.tabs.iter().find(|d|d.key==*key)?;
         Some((doc.member.index,&doc.member.name,&doc.forms.get(doc.kind)?.name,doc.slot()?))
     }
+    pub(super) fn room_save_roster(&self) -> Option<&ProjectDraft> {
+        self.in_room.as_ref()?;
+        self.room_save_roster.as_deref()
+    }
 
     pub fn resume(&mut self,studio:&mut Studio){
         if studio.working_project {
@@ -620,6 +674,7 @@ impl Workspace{
             doc.camera=Some((studio.viewport.model_yaw,studio.viewport.camera.distance,studio.viewport.camera.target));
         }
         self.in_room=None;
+        self.room_save_roster=None;
         self.visible=true;
         self.page=if self.tabs.is_empty(){Page::Library}else{Page::Draft};
     }
@@ -667,14 +722,22 @@ pub(super) fn resume(studio:&mut Studio){
 }
 
 pub(super) fn choose_household_member(studio:&mut Studio,index:usize)->Result<(),String>{
+    choose_household_member_where(studio, |card| card.index == index)
+}
+
+pub(super) fn choose_household_member_by_id(studio: &mut Studio, sim_id: u64) -> Result<(), String> {
+    choose_household_member_where(studio, |card| card.id == sim_id)
+}
+
+fn choose_household_member_where(studio: &mut Studio, target: impl Fn(&Card) -> bool) -> Result<(), String> {
     let mut h=std::mem::take(&mut studio.workspace);
     let result=(||{
         if studio.working_project{return Err("Finish the active edit before switching.".into())}
         let old=h.active;
         let tab=h.tabs.get(old).ok_or("The original draft tab is unavailable.")?;
         let card=h.cards.iter().position(|c|c.path==tab.member.path && c.revision==tab.member.revision
-             && c.index==index && c.group()==tab.member.group()).ok_or("Choose the source household again.")?;
-        if tab.member.index==index{return Ok(())}
+             && target(c) && c.group()==tab.member.group()).ok_or("Choose the source household again.")?;
+        if tab.member.id==h.cards[card].id{return Ok(())}
         let camera=(studio.viewport.model_yaw,studio.viewport.camera.distance,studio.viewport.camera.target);
         h.tabs[old].camera=Some(camera);
         h.open_card(card)?;

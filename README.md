@@ -16,11 +16,26 @@ staged changes. **Copy fields** can move a single part, tattoo hue, preset
 or body axis between compatible selections. **Quick Sync** compares both
 versions with their shared baseline. Resolve conflicting rows before applying.
 
-With a paired test installation, **Live** can show the game viewport and open
-the current Sim as an independent draft. Live wardrobe writes are limited to
-verified equipped replacements and supported color changes. The app checks
-the target before sending and verifies the result before offering Undo. Use
-the normal in-game save to keep an accepted change.
+With a paired test installation, **Live → Game preview** shows the game and
+can open the active Sim or the available household beside existing drafts.
+Use **Live Mode → Choose Sim** for an individual household member. Opening a
+draft leaves the game's selection alone. Leaving the preview releases the
+stream. Returning verifies the game again unless you deliberately stopped it.
+
+Live wardrobe writes are limited to verified equipped replacements and
+supported color changes. The app checks the target before sending and
+verifies the result before offering Undo. An older draft remains available
+for review if the game has changed. Use the normal in-game save to keep an
+accepted change.
+
+When a verified appearance export accompanies a matching save copy, use
+**Inspect verified forms → Branch appearance** to edit a separate copy of
+one form. **Compare archived branch** reviews part and individual color
+channel choices against their common base. Resolve each conflict before
+applying. A branch never replaces the native save or live household.
+
+See [household imports and form drafts](docs/FORM_WORKSPACE.md) for the
+verified source requirements and command-line options.
 
 The target is the actual installed CAS interface, assets, room, appearance and
 behavior, with responsive large-library editing. Game fonts and resources are

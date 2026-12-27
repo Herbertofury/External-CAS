@@ -525,7 +525,7 @@ impl CharacterState {
 }
 fn copy_prepared(prepared:&PreparedCharacter)->PreparedCharacter{
     PreparedCharacter{
-        parts:prepared.parts.iter().map(|part|viewport::MeshPart{vertices:part.vertices.clone(),indices:part.indices.clone(),rgba:part.rgba.clone(),texture_size:part.texture_size,normal_map:part.normal_map.clone()}).collect(),
+        parts:prepared.parts.iter().map(|part|viewport::MeshPart{vertices:part.vertices.clone(),indices:part.indices.clone(),rgba:part.rgba.clone(),texture_size:part.texture_size,normal_map:part.normal_map.clone(),ambient_map:part.ambient_map.clone()}).collect(),
         geometries:prepared.geometries.clone(),rig:prepared.rig.clone(),idle:prepared.idle.clone(),receipt:prepared.receipt.clone(),elapsed:prepared.elapsed,sources:prepared.sources.clone(),
         disk_binding:prepared.disk_binding.clone(),disk_candidate:None,disk_admission:None,
     }
@@ -551,6 +551,10 @@ fn prepared_bytes(prepared:&PreparedCharacter)->Option<usize>{
     for part in &prepared.parts{add(part.vertices.capacity().checked_mul(size_of::<viewport::Vertex>())?)?;add(part.indices.capacity().checked_mul(4)?)?;if atlases.insert(Arc::as_ptr(&part.rgba)as *const u8 as usize){add(part.rgba.len())?;}}
     for normal in prepared.parts.iter().filter_map(|part| part.normal_map.as_ref()) {
         if atlases.insert(normal.rgba.as_ptr() as usize) { add(normal.rgba.len())?; }
+    }
+    for ambient in prepared.parts.iter().filter_map(|part| part.ambient_map.as_ref()) {
+        if atlases.insert(ambient.rgba.as_ptr() as usize) { add(ambient.rgba.len())?; }
+        add(ambient.packed_uv1.capacity().checked_mul(size_of::<[i16; 2]>())?)?;
     }
     for geometry in &prepared.geometries{
         add(size_of::<Geometry>())?;add(geometry.vertices.capacity().checked_mul(size_of::<external_cas_assets::geom::Vertex>())?)?;add(geometry.indices.capacity().checked_mul(4)?)?;add(geometry.original.capacity())?;add(geometry.material.capacity())?;
@@ -930,6 +934,17 @@ fn prepare(
         .iter()
         .map(|g| format!("{:?}: {}: {}", g.code, g.source, g.detail))
         .collect::<Vec<_>>();
+    let ambient = external_cas_material::native_globals::resolve_native_ambient(
+        &plan, &sources.catalog, Some(&policy), cancel,
+    ).and_then(|input| {
+        let source = input.image.source.clone();
+        let raw = source.bytes.as_deref().ok_or("Installed ambient texture payload absent")?;
+        let plane = external_cas_material::texture::decode_dst5_mip_chain(raw, 2 * 1024 * 1024)?;
+        Ok((source, plane.size, plane.levels, Arc::<[u8]>::from(plane.rgba)))
+    });
+    if let Err(issue) = &ambient {
+        gates.push(format!("Installed CAS ambient preview: {issue}"));
+    }
     let shared_rgba: Arc<[u8]> = atlas.image.rgba.into();
     for (pi, part) in plan.parts.iter().enumerate() {
         if let Some(source) = &part.source {
@@ -997,6 +1012,25 @@ fn prepare(
                 gates.push(format!("Mesh {} normal preview: {issue}", mesh.key));
                 None
             });
+            let ambient_map = ambient.as_ref().ok().and_then(|(_, size, levels, rgba)| {
+                use external_cas_material::shader::{SIMSKIN_CAS, cas_family_alias_for_source};
+                if cas_family_alias_for_source(geometry.shader) != Some(SIMSKIN_CAS) {
+                    return None;
+                }
+                let packed = geometry.vertices.iter().map(|vertex| {
+                    let uv = vertex.uvs.get(1).copied().ok_or("Authored GEOM UV1 absent")?;
+                    external_cas_assets::gpu_vertex::pack_initial_uv(uv, 1).map_err(|error| error.to_string())
+                }).collect::<Result<Vec<_>, String>>();
+                match packed {
+                    Ok(packed_uv1) => Some(viewport::PreviewAmbient {
+                        size: *size, levels: *levels, rgba: rgba.clone(), packed_uv1,
+                    }),
+                    Err(issue) => {
+                        gates.push(format!("Mesh {} ambient UV1: {issue}", mesh.key));
+                        None
+                    }
+                }
+            });
             // Identity skinning is replaced on the UI thread by the original
             // GEOM palette hashes through bind_scene, before any rendered frame.
             parts.push(viewport::MeshPart {
@@ -1016,9 +1050,15 @@ fn prepare(
                 rgba: shared_rgba.clone(),
                 texture_size: [atlas.image.width, atlas.image.height],
                 normal_map,
+                ambient_map,
             });
             geometries.push((**geometry).clone());
         }
+    }
+    if parts.iter().any(|part| part.ambient_map.is_some())
+        && let Ok((source, _, _, _)) = &ambient
+    {
+        pin(source, &mut source_pins)?;
     }
     for source in &atlas.source_pins {
         pin(source, &mut source_pins)?;
@@ -1371,7 +1411,7 @@ mod prepared_cache_tests {
     }
     #[test]
     fn bounded_cache_counts_shared_atlas_once_and_evicts_by_bytes_and_lru(){
-        let(request,mut prepared,_)=fixture();let base=prepared_bytes(&prepared).unwrap();let pixels:Arc<[u8]>=vec![0;1024*1024].into();for _ in 0..2{prepared.parts.push(viewport::MeshPart{vertices:vec![],indices:vec![],rgba:pixels.clone(),texture_size:[512,512],normal_map:None});}assert_eq!(prepared_bytes(&prepared).unwrap()-base,1024*1024);
+        let(request,mut prepared,_)=fixture();let base=prepared_bytes(&prepared).unwrap();let pixels:Arc<[u8]>=vec![0;1024*1024].into();for _ in 0..2{prepared.parts.push(viewport::MeshPart{vertices:vec![],indices:vec![],rgba:pixels.clone(),texture_size:[512,512],normal_map:None,ambient_map:None});}assert_eq!(prepared_bytes(&prepared).unwrap()-base,1024*1024);
         let mut cache=PreparedCache::default();let sources=prepared.sources.clone();let key=PreparedKey::observe(&request,&AtomicBool::new(false)).unwrap();let entry=|id:u64,bytes:usize|{let mut key=key.clone();key.identity.sim_id=id;CachedPrepared{key,prepared:copy_prepared(&prepared),charged_bytes:bytes,epoch_qualified:false}};
         cache.insert(entry(1,PREPARED_CACHE_BYTES/2));cache.insert(entry(2,PREPARED_CACHE_BYTES/2));let mut one=key.clone();one.identity.sim_id=1;assert!(cache.find(&one,&sources).is_some());cache.insert(entry(3,PREPARED_CACHE_BYTES/2));assert_eq!(cache.entries.len(),2);assert_eq!(cache.charged_bytes,PREPARED_CACHE_BYTES);assert_eq!(cache.entries[0].key.identity.sim_id,1);assert_eq!(cache.entries[1].key.identity.sim_id,3);cache.insert(entry(4,PREPARED_CACHE_BYTES/2+1));assert_eq!(cache.entries.len(),2);
     }

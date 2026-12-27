@@ -424,6 +424,7 @@ enum Action {
 }
 
 pub(super) fn draw(h: &mut Workspace, studio: &mut Studio, ui: &mut egui::Ui) {
+    super::verified_forms::draw_in_editor(h, studio.library.as_ref().filter(|_|!studio.scanning), ui);
     let mut fields = std::mem::take(&mut h.fields);
     let mut action = None;
     let mut switch_to = h.active;

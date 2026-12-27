@@ -5,8 +5,12 @@ use external_cas_link::owner::*;
 use std::sync::Mutex;
 use std::time::Instant;
 
+#[path = "live_household.rs"]
+mod household;
+
 #[derive(Clone)]
 pub(super) struct Current {
+    pub members: Vec<household::Member>,
     pub sim: ObservedSim,
     pub world: OwnerWorld,
     pub outfit: OwnerOutfit,
@@ -61,6 +65,7 @@ pub(super) struct Proposal {
 pub(super) enum Job {
     Read,
     Open(Current),
+    Household(Current, Option<u64>),
     Review(Proposal),
     Check(Pending),
     Stash(Pending),
@@ -131,6 +136,7 @@ impl Flight {
 
 enum Change {
     Opened(Card),
+    Household(Vec<Card>),
     Current(Current),
     Reviewed(Pending),
     Conflict(OwnerComparison),
@@ -170,10 +176,24 @@ fn read(c: &mut OwnerClient) -> Result<Current, String> {
         return Err("No paired household in Live Mode. Your local drafts remain available.".into());
     }
     let pid = info.pid.ok_or("No game process")?;
-    let world = result(c.world_status())?.selection;
+    let status = result(c.world_status())?;
+    // A partial roster may still support the existing active-only workflow.
+    // Never offer a household import until every identity has been verified.
+    let members = household::roster(&status).unwrap_or_default();
+    let world = status.selection;
     let id = world
         .active_sim_id
         .ok_or("Choose the active Sim in Live Mode.")?;
+    read_member(c, id, world, pid, members)
+}
+
+fn read_member(
+    c: &mut OwnerClient,
+    id: u64,
+    world: OwnerWorld,
+    pid: u32,
+    members: Vec<household::Member>,
+) -> Result<Current, String> {
     let sim = result(c.sim_status(id))?
         .sim
         .filter(|s| s.instanced && s.id == id)
@@ -198,6 +218,7 @@ fn read(c: &mut OwnerClient) -> Result<Current, String> {
         return Err("The selection changed during the read. Refresh Live Mode.".into());
     }
     Ok(Current {
+        members,
         sim,
         world,
         outfit,
@@ -772,6 +793,40 @@ fn recover(c: &mut OwnerClient, attempt: &Recovery) -> Result<Change, Failure> {
     owner_evidence(receipt, attempt)
 }
 
+fn open_card(c: &mut OwnerClient, s: &Current) -> Result<Card, Failure> {
+    let version = s
+        .studio
+        .revision
+        .as_deref()
+        .ok_or("The appearance has no verified revision.")?;
+    let node = s
+        .studio
+        .details
+        .get("history_cursor")
+        .and_then(|v| v.as_str())
+        .ok_or("Apex has no matching history node.")?;
+    let record = result(c.history_record(s.sim.id, s.studio.current_form_flags, version, node))?;
+    if record.history_lane != s.studio.history_lane
+        || record.save_guid != s.world.save_guid
+        || result(c.world_status())?.selection != s.world
+        || result(c.apex_status())?.pid != Some(s.pid)
+    {
+        return Err("The selected Live owner changed. Refresh before opening a copy.".into());
+    }
+    let draft = from_live::record(record)?;
+    let check = result(c.studio_status(s.sim.id, s.studio.current_form_flags))?;
+    if check.revision != s.studio.revision
+        || check.appearance_sha256 != s.studio.appearance_sha256
+        || check.history_lane != s.studio.history_lane
+        || check.details.get("history_cursor").and_then(|v| v.as_str()) != Some(node)
+    {
+        return Err(
+            "The Sim changed while the copy was opening. Existing tabs are untouched.".into(),
+        );
+    }
+    from_live::card(draft).map_err(Into::into)
+}
+
 fn execute(
     c: &mut OwnerClient,
     task: Job,
@@ -788,45 +843,8 @@ fn execute(
     };
     match task {
         Job::Read => read(c).map(Change::Current).map_err(Into::into),
-        Job::Open(s) => {
-            let version = s
-                .studio
-                .revision
-                .as_deref()
-                .ok_or("The appearance has no verified revision.")?;
-            let node = s
-                .studio
-                .details
-                .get("history_cursor")
-                .and_then(|v| v.as_str())
-                .ok_or("Apex has no matching history node.")?;
-            let record =
-                result(c.history_record(s.sim.id, s.studio.current_form_flags, version, node))?;
-            if record.history_lane != s.studio.history_lane
-                || record.save_guid != s.world.save_guid
-                || result(c.world_status())?.selection != s.world
-                || result(c.apex_status())?.pid != Some(s.pid)
-            {
-                return Err(
-                    "The selected Live owner changed. Refresh before opening a copy.".into(),
-                );
-            }
-            let draft = from_live::record(record)?;
-            let check = result(c.studio_status(s.sim.id, s.studio.current_form_flags))?;
-            if check.revision != s.studio.revision
-                || check.appearance_sha256 != s.studio.appearance_sha256
-                || check.history_lane != s.studio.history_lane
-                || check.details.get("history_cursor").and_then(|v| v.as_str()) != Some(node)
-            {
-                return Err(
-                    "The Sim changed while the copy was opening. Existing tabs are untouched."
-                        .into(),
-                );
-            }
-            from_live::card(draft)
-                .map(Change::Opened)
-                .map_err(Into::into)
-        }
+        Job::Open(s) => open_card(c, &s).map(Change::Opened),
+        Job::Household(s, member) => household::open(c, s, member),
         Job::Review(p) => request(c, p).map(Change::Reviewed).map_err(Into::into),
         Job::Check(p) | Job::Apply(p) => {
             let compare = result(c.owner_live_compare(&p.review.review))?;
@@ -892,6 +910,7 @@ fn matching_attempt<'a>(
 #[derive(Default)]
 pub(super) struct Connection {
     pub imported: Option<Card>,
+    pub opened_household: Vec<Card>,
     binding: Option<OwnerBinding>,
     last_open: bool,
     attempted: bool,
@@ -978,6 +997,8 @@ impl Connection {
         };
         self.status = match &task {
             Job::Open(_) => "Verifying the current native record…",
+            Job::Household(_, Some(_)) => "Opening a household member…",
+            Job::Household(_, None) => "Checking each household member…",
             Job::Read => "Reading the selected Sim…",
             Job::Review(_) => "Checking both appearances…",
             Job::Check(_) => "Comparing with the current game…",
@@ -1070,6 +1091,10 @@ impl Connection {
             Ok(Change::Opened(card)) => {
                 self.imported = Some(card);
                 self.status = "Live draft opened independently.".into();
+            }
+            Ok(Change::Household(cards)) => {
+                self.status = format!("{} verified household drafts ready.", cards.len());
+                self.opened_household = cards;
             }
             Ok(Change::Current(snapshot)) => {
                 self.slot = snapshot.outfit.parts.first().map(|p| p.index).unwrap_or(0);

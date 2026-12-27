@@ -302,7 +302,11 @@ fn outfits(f: &[Field<'_>]) -> Result<Vec<OutfitAppearance>> {
     let Some(owner) = unique(f, 21)? else {
         return Ok(Vec::new());
     };
-    let list = fields(owner.bytes()?)?;
+    parse_outfit_list(owner.bytes()?)
+}
+/// Inspect a detached native OutfitList without wrapping it in fabricated SimData.
+pub(super) fn parse_outfit_list(raw: &[u8]) -> Result<Vec<OutfitAppearance>> {
+    let list = fields(raw)?;
     let mut result = Vec::new();
     let mut categories = BTreeMap::new();
     for (outfit_index, owner) in list.iter().filter(|f| f.number == 1).enumerate() {

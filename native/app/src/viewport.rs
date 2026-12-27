@@ -48,6 +48,29 @@ pub struct MeshPart {
     pub rgba: std::sync::Arc<[u8]>,
     pub texture_size: [u32; 2],
     pub normal_map: Option<PreviewNormal>,
+    pub ambient_map: Option<PreviewAmbient>,
+}
+
+#[derive(Clone)]
+pub struct PreviewAmbient {
+    pub rgba: Arc<[u8]>,
+    pub size: [u32; 2],
+    pub levels: u32,
+    /// Native occurrence-1 UV words, read by the GPU as signed normalized shorts.
+    pub packed_uv1: Vec<[i16; 2]>,
+}
+
+impl PreviewAmbient {
+    pub(crate) fn validate(&self, vertices: usize, max_dimension: u32) -> Result<(), String> {
+        use external_cas_material::texture::Dst5MipChain;
+        if self.size.into_iter().any(|value| value > max_dimension)
+            || Dst5MipChain::rgba_extent(self.size, self.levels) != Some(self.rgba.len() as u64)
+            || self.packed_uv1.len() != vertices
+        {
+            return Err("Invalid installed CAS ambient mip chain or UV1 stream".into());
+        }
+        Ok(())
+    }
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -76,6 +99,7 @@ struct GpuPart {
     color_buffer: wgpu::Buffer,
     color_shift: [f32; 4],
     vertices: wgpu::Buffer,
+    ambient_uv: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
     material: wgpu::BindGroup,
@@ -92,6 +116,9 @@ pub struct Camera {
     /// Original CAS orbital/FOV semantics. Explicit preview clipping and room
     /// origin remain separate from the qualified source camera equations.
     pub source_cas: bool,
+    /// Room-relative placement of the Sim's local root, when measured for
+    /// this installed room and camera context.
+    pub(crate) source_actor_root: Option<[f32; 3]>,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -102,6 +129,7 @@ impl Default for Camera {
             target: [0.0, 0.9, 0.0],
             fov_degrees: 36.,
             source_cas: false,
+            source_actor_root: None,
         }
     }
 }
@@ -174,7 +202,41 @@ pub const IDENTITY: [[f32; 4]; 4] = [
     [0., 0., 1., 0.],
     [0., 0., 0., 1.],
 ];
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CameraUniform {
+    view_projection: [[f32; 4]; 4],
+    eye: [f32; 4],
+}
 impl Camera {
+    fn source_frame(self, aspect: f32) -> Result<external_cas_scene::cas_camera::SourceCasCameraFrame, String> {
+        use external_cas_scene::cas_camera::*;
+        source_cas_camera_frame(
+            SourceCasCameraProfile {
+                target: self.target,
+                fov_degrees: self.fov_degrees,
+                distance: self.distance,
+                orbital_rotation_degrees: self.yaw.to_degrees(),
+                pitch_degrees: self.pitch.to_degrees(),
+            },
+            SourceCasCameraProjection { aspect_ratio: aspect, near_clip: 0.01, far_clip: 200. },
+        )
+    }
+
+    fn material_uniform(self, aspect: f32) -> Result<CameraUniform, String> {
+        if self.source_cas {
+            let frame = self.source_frame(aspect)?;
+            let [x, y, z] = frame.eye;
+            Ok(CameraUniform { view_projection: frame.view_projection_rows, eye: [x, y, z, 1.] })
+        } else {
+            Ok(CameraUniform { view_projection: self.matrix(aspect)?, eye: [0.; 4] })
+        }
+    }
+    fn actor_root(self) -> Option<[f32; 3]> {
+        if self.source_cas { self.source_actor_root } else { None }
+    }
+
     /// Derive the eye and target from the unshifted orbit on every frame.
     /// Panning the saved camera itself would compound each UI notification.
     fn for_ui(self, size: [u32; 2], area: Option<external_cas_room::SourceUiCameraArea>) -> Result<Self, String> {
@@ -198,22 +260,7 @@ impl Camera {
     }
     fn matrix(&self, aspect: f32) -> Result<[[f32; 4]; 4], String> {
         if self.source_cas {
-            use external_cas_scene::cas_camera::*;
-            return source_cas_camera_frame(
-                SourceCasCameraProfile {
-                    target: self.target,
-                    fov_degrees: self.fov_degrees,
-                    distance: self.distance,
-                    orbital_rotation_degrees: self.yaw.to_degrees(),
-                    pitch_degrees: self.pitch.to_degrees(),
-                },
-                SourceCasCameraProjection {
-                    aspect_ratio: aspect,
-                    near_clip: 0.01,
-                    far_clip: 200.,
-                },
-            )
-            .map(|frame| frame.view_projection_rows);
+            return self.source_frame(aspect).map(|frame| frame.view_projection_rows);
         }
         let cp = self.pitch.cos();
         let eye = [
@@ -250,12 +297,14 @@ impl Camera {
             target: profile.target,
             fov_degrees: profile.fov_degrees,
             source_cas: true,
+            source_actor_root: None,
         };
         camera.matrix(1.)?;
         Ok(camera)
     }
     pub fn frame(&mut self, minimum: [f32; 3], maximum: [f32; 3]) {
         self.source_cas = false;
+        self.source_actor_root = None;
         self.target = std::array::from_fn(|i| (minimum[i] + maximum[i]) * 0.5);
         let diameter = dot(sub(maximum, minimum), sub(maximum, minimum))
             .sqrt()
@@ -264,8 +313,7 @@ impl Camera {
     }
 }
 
-/// Column-major Y rotation about a local item pivot. Whole-Sim and room
-/// geometry retain the existing origin/world anchoring.
+/// Column-major Y rotation about a local item pivot.
 fn appearance_matrix(yaw: f32, pivot: [f32; 3]) -> [[f32; 4]; 4] {
     let (s, c) = yaw.sin_cos();
     let [x, _, z] = pivot;
@@ -282,6 +330,20 @@ fn appearance_matrix(yaw: f32, pivot: [f32; 3]) -> [[f32; 4]; 4] {
     ]
 }
 
+fn placed_appearance_matrix(
+    yaw: f32,
+    pivot: [f32; 3],
+    actor_root: Option<[f32; 3]>,
+) -> [[f32; 4]; 4] {
+    let mut matrix = appearance_matrix(yaw, pivot);
+    if let Some(root) = actor_root {
+        for (component, offset) in matrix[3].iter_mut().zip(root) {
+            *component += offset;
+        }
+    }
+    matrix
+}
+
 pub struct Viewport {
     state: RenderState,
     pipeline: wgpu::RenderPipeline,
@@ -293,6 +355,7 @@ pub struct Viewport {
     palette_buffer: wgpu::Buffer,
     model_buffer: wgpu::Buffer,
     lighting_buffer: wgpu::Buffer,
+    source_ambient_lighting: bool,
     shadows: preview_shadow::Shadows,
     scene_binding: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
@@ -305,6 +368,7 @@ pub struct Viewport {
     pub camera: Camera,
     pub model_yaw: f32,
     model_pivot: [f32; 3],
+    last_actor_root: Option<[f32; 3]>,
     pub rendered_frames: u64,
     pub framing_offset: f32,
     pub source_area: Option<external_cas_room::SourceUiCameraArea>,
@@ -378,7 +442,7 @@ impl Viewport {
         });
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera"),
-            contents: bytemuck::cast_slice(&IDENTITY),
+            contents: bytemuck::bytes_of(&CameraUniform { view_projection: IDENTITY, eye: [0.; 4] }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let palette_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -401,7 +465,7 @@ impl Viewport {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -486,6 +550,22 @@ impl Viewport {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let scene_binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -516,6 +596,19 @@ impl Viewport {
             immediate_size: 0,
         });
         let attributes = wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2, 3=>Uint16x4, 4=>Float32x4, 5=>Float32x3];
+        let ambient_attributes = wgpu::vertex_attr_array![6=>Snorm16x2];
+        let character_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attributes,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<[i16; 2]>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &ambient_attributes,
+            }),
+        ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("CAS skinned material"),
             layout: Some(&layout),
@@ -523,11 +616,7 @@ impl Viewport {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &attributes,
-                })],
+                buffers: &character_buffers,
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode: None,
@@ -561,11 +650,7 @@ impl Viewport {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &attributes,
-                })],
+                buffers: &character_buffers,
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode: None,
@@ -683,6 +768,8 @@ impl Viewport {
             palette_buffer,
             model_buffer,
             lighting_buffer,
+            source_ambient_lighting: std::env::var_os("EXTERNAL_CAS_DIAGNOSTIC_SOURCE_AMBIENT_LIGHTING")
+                .is_some_and(|value| value == "1"),
             shadows: preview_shadow::Shadows::default(),
             scene_binding,
             material_layout,
@@ -695,6 +782,7 @@ impl Viewport {
             camera: Camera::default(),
             model_yaw: 0.,
             model_pivot: [0.; 3],
+            last_actor_root: None,
             rendered_frames: 0,
             framing_offset: 0.,
             source_area: None,
@@ -867,6 +955,8 @@ impl Viewport {
                     },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&sampler) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&sampler) },
                 ],
             });
             uploaded.push(GpuRoomPart {
@@ -935,6 +1025,9 @@ impl Viewport {
             if let Some(normal) = &part.normal_map {
                 normal.validate(self.state.device.limits().max_texture_dimension_2d)?;
             }
+            if let Some(ambient) = &part.ambient_map {
+                ambient.validate(part.vertices.len(), self.state.device.limits().max_texture_dimension_2d)?;
+            }
         }
         let device = &self.state.device;
         let mut uploaded = Vec::with_capacity(parts.len());
@@ -943,6 +1036,17 @@ impl Viewport {
         let mut triangles = 0_u64;
         let mut textures = std::collections::HashMap::new();
         let mut normal_textures = std::collections::HashMap::new();
+        let mut ambient_textures = std::collections::HashMap::new();
+        let ambient_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("CAS source ambient sampler state 10"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         // State 7 clamps U/V and linearly filters the represented source mip.
         let normal_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("CAS normal mip-zero sampler"),
@@ -992,7 +1096,7 @@ impl Viewport {
                 ..Default::default()
             });
             let color_shift = [0f32, 0., 0., 1.];
-            let (normal_view, normal_transform, normal_options) = match &part.normal_map {
+            let (normal_view, normal_transform, mut material_options) = match &part.normal_map {
                 Some(normal) => {
                     let key = (normal.rgba.as_ptr() as usize, normal.size);
                     let normal_view = normal_textures.entry(key).or_insert_with(|| {
@@ -1016,9 +1120,48 @@ impl Viewport {
                 }
                 None => (&*view, [0.; 4], [0.; 4]),
             };
+            let (ambient_view, ambient_uv) = match &part.ambient_map {
+                Some(ambient) => {
+                    material_options[2] = 1.;
+                    let key = (ambient.rgba.as_ptr() as usize, ambient.size, ambient.levels);
+                    let view = ambient_textures.entry(key).or_insert_with(|| {
+                        device.create_texture_with_data(
+                            &self.state.queue,
+                            &wgpu::TextureDescriptor {
+                                label: Some("Installed CAS ambient intensity"),
+                                size: wgpu::Extent3d {
+                                    width: ambient.size[0],
+                                    height: ambient.size[1],
+                                    depth_or_array_layers: 1,
+                                },
+                                mip_level_count: ambient.levels,
+                                sample_count: 1,
+                                dimension: wgpu::TextureDimension::D2,
+                                format: wgpu::TextureFormat::Rgba8Unorm,
+                                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                                view_formats: &[],
+                            },
+                            wgpu::util::TextureDataOrder::LayerMajor,
+                            &ambient.rgba,
+                        ).create_view(&Default::default())
+                    });
+                    let uv = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Packed source GEOM UV1"),
+                        contents: bytemuck::cast_slice(&ambient.packed_uv1),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    (&*view, uv)
+                }
+                None => (&*view, device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Unused ambient UV stream"),
+                    size: (part.vertices.len() * std::mem::size_of::<[i16; 2]>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX,
+                    mapped_at_creation: false,
+                })),
+            };
             let color_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("CAS source color shifts"),
-                contents: bytemuck::cast_slice(&[color_shift, normal_transform, normal_options]),
+                contents: bytemuck::cast_slice(&[color_shift, normal_transform, material_options]),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
             let material = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1039,12 +1182,15 @@ impl Viewport {
                     },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(normal_view) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&normal_sampler) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(ambient_view) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&ambient_sampler) },
                 ],
             });
             uploaded.push(GpuPart {
                 color_buffer,
                 color_shift,
                 vertex_count: part.vertices.len(),
+                ambient_uv,
                 vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("CAS vertices"),
                     contents: bytemuck::cast_slice(&part.vertices),
@@ -1262,7 +1408,7 @@ impl Viewport {
         let depth = target(device, surface.dimensions(), true).0;
         let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("CAS isolated portrait camera"),
-            contents: bytemuck::cast_slice(&projection),
+            contents: bytemuck::bytes_of(&CameraUniform { view_projection: projection, eye: [0.; 4] }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let model = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1326,6 +1472,7 @@ impl Viewport {
             }
             pass.set_bind_group(1, &part.material, &[]);
             pass.set_vertex_buffer(0, part.vertices.slice(..));
+            pass.set_vertex_buffer(1, part.ambient_uv.slice(..));
             pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..part.count, 0, 0..1);
         }
@@ -1338,6 +1485,7 @@ impl Viewport {
             }
             pass.set_bind_group(1, &part.material, &[]);
             pass.set_vertex_buffer(0, part.vertices.slice(..));
+            pass.set_vertex_buffer(1, part.ambient_uv.slice(..));
             pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..part.count, 0, 0..1);
         }
@@ -1362,14 +1510,23 @@ impl Viewport {
                     self.texture_id,
                 );
         }
-        let mut matrix = self.camera.for_ui(size, self.source_area)?.matrix(size[0] as f32 / size[1] as f32)?;
-        for column in &mut matrix {
+        let mut camera = self.camera.for_ui(size, self.source_area)?
+            .material_uniform(size[0] as f32 / size[1] as f32)?;
+        if !self.source_ambient_lighting {
+            camera.eye[3] = 0.;
+        }
+        for column in &mut camera.view_projection {
             column[0] += self.framing_offset * column[3];
         }
         self.state
             .queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&matrix));
-        let model = appearance_matrix(self.model_yaw, self.model_pivot);
+            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
+        let actor_root = self.camera.actor_root();
+        if self.last_actor_root != actor_root {
+            self.shadows.invalidate();
+            self.last_actor_root = actor_root;
+        }
+        let model = placed_appearance_matrix(self.model_yaw, self.model_pivot, actor_root);
         self.state
             .queue
             .write_buffer(&self.model_buffer, 0, bytemuck::cast_slice(&model));
@@ -1443,7 +1600,7 @@ impl Viewport {
     /// caller converts the screen fraction through the source stage transform.
     /// Share the GPU's pivot and yaw with scene-bound controls.
     pub(crate) fn model_world(&self, point:[f64;3])->[f64;3] {
-        let model=appearance_matrix(self.model_yaw,self.model_pivot);
+        let model = placed_appearance_matrix(self.model_yaw, self.model_pivot, self.camera.actor_root());
         std::array::from_fn(|row| f64::from(model[3][row])+
             (0..3).map(|axis| f64::from(model[axis][row])*point[axis]).sum::<f64>())
     }
@@ -1463,6 +1620,101 @@ impl Drop for Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a headless native DX12 adapter"]
+    fn ambient_preview_draw_uses_uv1_and_preserves_the_legacy_path() {
+        use eframe::{egui::epaint::mutex::RwLock, egui_wgpu::{Renderer, RendererOptions, SurfaceConfig}};
+        use external_cas_scene::cas_camera::SourceCasCameraProfile;
+        use std::{future::Future, task::{Context, Poll, Waker}, time::{Duration, Instant}};
+
+        fn wait<T>(future: impl Future<Output = T>) -> T {
+            let mut future = std::pin::pin!(future);
+            let mut context = Context::from_waker(Waker::noop());
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if let Poll::Ready(result) = future.as_mut().poll(&mut context) {
+                    return result;
+                }
+                assert!(Instant::now() < deadline, "Offscreen adapter initialization timed out");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = wait(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = wait(adapter.request_device(&Default::default())).unwrap();
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let renderer = Arc::new(RwLock::new(Renderer::new(&device, format, RendererOptions::default())));
+        let mut viewport = Viewport::new(RenderState {
+            adapter, instance, device: device.clone(), queue: queue.clone(), target_format: format,
+            #[cfg(not(target_arch = "wasm32"))]
+            available_adapters: vec![],
+            renderer, surface_config: SurfaceConfig::LOW_LATENCY,
+        });
+        let parts = |ambient_u: [f32; 3]| vec![MeshPart {
+            vertices: [[-2., -2., 0.], [2., -2., 0.], [0., 2., 0.]].map(|position| Vertex {
+                position, normal: [0., 0., 1.], uv: [0.9, 0.5], joints: [0; 4],
+                weights: [1., 0., 0., 0.], tangent: [0.; 3],
+            }).to_vec(),
+            indices: vec![0, 1, 2], rgba: vec![255; 4].into(), texture_size: [1, 1], normal_map: None,
+            ambient_map: Some(PreviewAmbient {
+                rgba: vec![0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 128].into(),
+                size: [2, 1], levels: 2,
+                packed_uv1: ambient_u.map(|u| {
+                    external_cas_assets::gpu_vertex::pack_initial_uv([u, 0.5], 1).unwrap()
+                }).to_vec(),
+            }),
+        }];
+        let mut packed = [[0f32; 4]; 9];
+        packed[0] = [0.25, 0.75, 1., 0.];
+        packed[5][3] = 1.;
+        packed[6][3] = 1.;
+        queue.write_buffer(&viewport.lighting_buffer, 0, bytemuck::cast_slice(&packed));
+        let mut channel = |enabled, ambient_u| {
+            viewport.set_parts(parts(ambient_u)).unwrap();
+            viewport.camera = Camera::from_source_profile(SourceCasCameraProfile {
+                target: [0.; 3], distance: 3.95, fov_degrees: 44.,
+                orbital_rotation_degrees: 180., pitch_degrees: 0.,
+            }).unwrap();
+            viewport.source_ambient_lighting = enabled;
+            viewport.render([8, 8]).unwrap();
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: 4, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: viewport.color.texture(), mip_level: 0,
+                    origin: wgpu::Origin3d { x: 4, y: 4, z: 0 }, aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo { buffer: &readback, layout: Default::default() },
+                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            );
+            let ticket = queue.submit([encoder.finish()]);
+            let (send, receive) = mpsc::sync_channel(1);
+            readback.slice(..).map_async(wgpu::MapMode::Read, move |result| { let _ = send.send(result); });
+            device.poll(wgpu::PollType::Wait { submission_index: Some(ticket), timeout: Some(Duration::from_secs(10)) }).unwrap();
+            receive.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+            readback.slice(..).get_mapped_range().unwrap()[0]
+        };
+        let legacy = channel(false, [0.1; 3]);
+        let dark = channel(true, [0.1; 3]);
+        let bright = channel(true, [0.9; 3]);
+        let mirrored_bright = channel(true, [-0.9; 3]);
+        let seam_bright = channel(true, [-0.9, 0.9, 0.9]);
+        if let Some(error) = wait(scope.pop()) {
+            panic!("Ambient viewport validation error: {error}");
+        }
+        assert!(legacy.abs_diff(188) <= 1 && dark.abs_diff(137) <= 1 && bright.abs_diff(225) <= 1,
+            "Legacy {legacy}, source UV1 dark {dark}, source UV1 bright {bright}");
+        assert_eq!(mirrored_bright, bright, "Authored negative U must reflect before sampling");
+        assert_eq!(seam_bright, bright, "Signed UV1 must fold at vertices before interpolation");
+    }
 
     #[test]
     fn wardrobe_yaw_keeps_the_off_origin_pivot_fixed() {
@@ -1495,6 +1747,47 @@ mod tests {
                 old.map(|v| v.map(f32::to_bits))
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires the authorized installed CAS room and tuning"]
+    fn installed_actor_anchor_matches_qa23_root_without_moving_the_camera() {
+        use external_cas_room::{RoomRequest, SourceUiCameraArea::Personality};
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let game = std::env::var_os("EXTERNAL_CAS_CAMERA_GAME_ROOT")
+            .expect("explicit authorized installed game root");
+        let request = RoomRequest::installed_base(game);
+        let cancel = AtomicBool::new(false);
+        let mut room = crate::room_view::RoomState::default();
+        room.source = Some(Arc::new(external_cas_room::load(&request, &cancel, |_| {}).unwrap()));
+        room.tuning = Some(Arc::new(external_cas_room::load_cas_tuning(&request, &cancel, |_| {}).unwrap()));
+        let profile = room.default_source_profile(Some(16), Some(1)).unwrap().profile;
+        let unplaced = Camera::from_source_profile(profile).unwrap();
+        let default = room.source_camera_with_diagnostic_actor_root(Some(16), Some(1), false).unwrap();
+        assert!(default.actor_root().is_none());
+        let placed = room.source_camera_with_diagnostic_actor_root(Some(16), Some(1), true).unwrap();
+        let size = [2560, 1385];
+        let aspect = size[0] as f32 / size[1] as f32;
+        assert_eq!(unplaced.matrix(aspect).unwrap(), placed.matrix(aspect).unwrap());
+        assert_eq!(
+            unplaced.for_ui(size, Some(Personality)).unwrap().matrix(aspect).unwrap(),
+            placed.for_ui(size, Some(Personality)).unwrap().matrix(aspect).unwrap(),
+        );
+        assert!(room.source_camera_with_diagnostic_actor_root(Some(32), Some(1), true).unwrap().actor_root().is_none());
+        let root = placed.actor_root().unwrap();
+        assert_eq!(root[1], 0.);
+        let model = placed_appearance_matrix(0., [0.; 3], Some(root));
+        let root_world = [model[3][0], model[3][1], model[3][2]].map(f64::from);
+        let camera = placed.for_ui(size, Some(Personality)).unwrap();
+        let initial = projected_screen_fraction(camera, 0., [0.; 3], size).unwrap().unwrap();
+        let corrected = projected_screen_fraction(camera, 0., root_world, size).unwrap().unwrap();
+        let native_root_x = 1405.973_451_327_433_6; // QA23 paired frame glyph midpoint.
+        let pixel_x = |normalized| normalized * f64::from(size[0]);
+        let old_error = (pixel_x(initial[0]) - native_root_x).abs();
+        let new_error = (pixel_x(corrected[0]) - native_root_x).abs();
+        assert!(old_error > 20. && new_error < 0.15);
+        eprintln!("QA23 root X error {old_error:.3}px -> {new_error:.3}px; camera matrix retained, room-local actor root {root:?}");
     }
     #[test]
     fn world_bound_controls_follow_rendered_camera_aspect_and_homogeneous_offset() {

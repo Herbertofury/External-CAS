@@ -22,6 +22,7 @@ pub struct SkewerRefresh {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SkewerScope {
     VerifiedHousehold,
+    WorkingHousehold,
     StandaloneExistingSim,
 }
 
@@ -45,6 +46,7 @@ impl SkewerRefresh {
             return Err("Original selector refresh requires a complete base-form roster and selection".into());
         }
         let standalone = self.scope == SkewerScope::StandaloneExistingSim;
+        let working = self.scope == SkewerScope::WorkingHousehold;
         if standalone && (rows.len() != 1 || [
             "CASGetNumSimsInFamily", "CASGetMaxSimsInFamily", "GetFamilyInfo",
         ].iter().any(|name| snapshot.service_replies.contains_key(*name))) {
@@ -61,11 +63,15 @@ impl SkewerRefresh {
             };
             if !id.parse::<u64>().is_ok_and(|id_num| id_num != 0 && id_num.to_string() == *id)
                 || !seen.insert(id)
-                || row.len() != if standalone { 12 } else { 17 }
+                || row.len() != if standalone || working { 12 } else { 17 }
                 || row.get("index") != Some(&V::Number(index as f64))
                 || row.get("occultLayer") != Some(&V::Number(0.0))
                 || row.get("selected") != Some(&V::Bool(index == selected))
-                || row.get("loadIcon") != Some(&V::Bool(true))
+                || if working {
+                    row.get("loadIcon") != Some(&V::Bool(false))
+                } else {
+                    row.get("loadIcon") != Some(&V::Bool(true))
+                }
                 || ["firstName", "lastName"].iter()
                     .any(|name| !matches!(row.get(*name), Some(V::String(_))))
                 || !matches!(row.get("isNew"), Some(V::Bool(_)))
@@ -74,10 +80,10 @@ impl SkewerRefresh {
             {
                 return Err("Original selector layer row differs from the installed base-form shape".into());
             }
-            if standalone && row.get("isNew") != Some(&V::Bool(false)) {
+            if (standalone || working) && row.get("isNew") != Some(&V::Bool(false)) {
                 return Err("Standalone working document requires an existing native Sim".into());
             }
-            if !standalone && (
+            if !standalone && !working && (
                 ["breedName", "tropeId"].iter().any(|name| !matches!(row.get(*name), Some(V::String(_))))
                 || ["hasBrokenRelationships", "isPregnant"].iter()
                     .any(|name| !matches!(row.get(*name), Some(V::Bool(_))))
